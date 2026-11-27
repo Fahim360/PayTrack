@@ -1,0 +1,8 @@
+{
+  "name": "PayTrack",
+  "description": "Smart expense, bill, and payment tracking application with budget insights and history.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

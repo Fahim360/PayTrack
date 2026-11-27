@@ -1,0 +1,127 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidCloudPayslip(data, userId) {
+      return data.userId is string && data.userId == userId && data.userId.size() <= 128 &&
+             data.slipNumber is string && data.slipNumber.size() >= 1 && data.slipNumber.size() <= 60 &&
+             data.monthOrder is int && data.monthOrder >= 200001 && data.monthOrder <= 210012 &&
+             data.monthLabel is string && data.monthLabel.size() >= 1 && data.monthLabel.size() <= 60 &&
+             data.periodStart is string && data.periodStart.size() <= 30 &&
+             data.periodEnd is string && data.periodEnd.size() <= 30 &&
+             data.cycleCalendarDays is int && data.cycleCalendarDays >= 28 && data.cycleCalendarDays <= 31 &&
+             data.workingDays is number && data.workingDays >= 0 &&
+             data.basicAbsentDays is number && data.basicAbsentDays >= 0 &&
+             data.fridayDays is number && data.fridayDays >= 0 &&
+             data.holidayDays is number && data.holidayDays >= 0 &&
+             data.cOffDays is number && data.cOffDays >= 0 &&
+             data.otHours is number && data.otHours >= 0 &&
+             data.grossEarnings is number && data.grossEarnings >= 0 &&
+             data.absentDeduction is number && data.absentDeduction >= 0 &&
+             data.netPayable is number && data.netPayable >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAttendanceDay(data, userId) {
+      return data.userId is string && data.userId == userId && data.userId.size() <= 128 &&
+             data.dateKey is string && data.dateKey.size() >= 1 && data.dateKey.size() <= 20 &&
+             data.status is string && data.status in ['PRESENT', 'FRIDAY', 'HOLIDAY', 'COFF', 'BASIC_ABSENT', 'LATE'] &&
+             data.otHours is number && data.otHours >= 0 && data.otHours <= 24 &&
+             data.note is string && data.note.size() <= 300 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId}/payslips/{payslipId} {
+      allow get: if isOwner(userId) && isValidId(payslipId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(payslipId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'slipNumber', 'monthOrder', 'monthLabel',
+                         'periodStart', 'periodEnd', 'cycleCalendarDays',
+                         'workingDays', 'basicAbsentDays', 'fridayDays',
+                         'holidayDays', 'cOffDays', 'otHours',
+                         'grossEarnings', 'absentDeduction', 'netPayable',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'slipNumber', 'monthOrder', 'monthLabel',
+                         'periodStart', 'periodEnd', 'cycleCalendarDays',
+                         'workingDays', 'basicAbsentDays', 'fridayDays',
+                         'holidayDays', 'cOffDays', 'otHours',
+                         'grossEarnings', 'absentDeduction', 'netPayable',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidCloudPayslip(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(payslipId) &&
+                       isValidCloudPayslip(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'slipNumber', 'monthOrder', 'monthLabel',
+                         'periodStart', 'periodEnd', 'cycleCalendarDays',
+                         'workingDays', 'basicAbsentDays', 'fridayDays',
+                         'holidayDays', 'cOffDays', 'otHours',
+                         'grossEarnings', 'absentDeduction', 'netPayable',
+                         'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(payslipId);
+    }
+
+    match /users/{userId}/attendance_days/{dayId} {
+      allow get: if isOwner(userId) && isValidId(dayId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(dayId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'dateKey', 'status', 'otHours', 'note', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'dateKey', 'status', 'otHours', 'note', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidAttendanceDay(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(dayId) &&
+                       isValidAttendanceDay(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().dateKey == existing().dateKey &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'status', 'otHours', 'note', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(dayId);
+    }
+  }
+}

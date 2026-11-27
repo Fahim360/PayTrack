@@ -1,0 +1,86 @@
+{
+  "entities": {
+    "CloudPayslip": {
+      "title": "CloudPayslip",
+      "description": "A monthly payslip record backed up and synced in Cloud Firestore for an authenticated employee.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "slipNumber": { "type": "string", "description": "Payslip reference code such as SLIP/67980" },
+        "monthOrder": { "type": "integer", "description": "Numeric YYYYMM sort key such as 202609" },
+        "monthLabel": { "type": "string", "description": "Month display title such as September 2026" },
+        "periodStart": { "type": "string", "description": "Pay cycle start date YYYY-MM-DD (26th)" },
+        "periodEnd": { "type": "string", "description": "Pay cycle end date YYYY-MM-DD (25th)" },
+        "cycleCalendarDays": { "type": "integer", "description": "Calendar days in the 26th-25th cycle (30 or 31)" },
+        "workingDays": { "type": "number", "description": "Total working days attended" },
+        "basicAbsentDays": { "type": "number", "description": "Basic absent days deducted from Basic Salary" },
+        "fridayDays": { "type": "number", "description": "Weekend Fridays in pay cycle" },
+        "holidayDays": { "type": "number", "description": "Public/festival holidays in pay cycle" },
+        "cOffDays": { "type": "number", "description": "Compensatory off / adjustment days" },
+        "otHours": { "type": "number", "description": "Overtime hours worked" },
+        "grossEarnings": { "type": "number", "description": "Total gross earnings in BDT" },
+        "absentDeduction": { "type": "number", "description": "Basic absent deduction in BDT (Basic / cycleCalendarDays * basicAbsentDays)" },
+        "netPayable": { "type": "number", "description": "Final net payable salary in BDT" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation (FieldValue.serverTimestamp())" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on last update (FieldValue.serverTimestamp())" }
+      },
+      "required": [
+        "userId",
+        "slipNumber",
+        "monthOrder",
+        "monthLabel",
+        "periodStart",
+        "periodEnd",
+        "cycleCalendarDays",
+        "workingDays",
+        "basicAbsentDays",
+        "fridayDays",
+        "holidayDays",
+        "cOffDays",
+        "otHours",
+        "grossEarnings",
+        "absentDeduction",
+        "netPayable",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AttendanceDay": {
+      "title": "AttendanceDay",
+      "description": "A daily attendance, overtime, and status log entry for the Calendar view.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "dateKey": { "type": "string", "description": "ISO date YYYY-MM-DD" },
+        "status": {
+          "type": "string",
+          "enum": ["PRESENT", "FRIDAY", "HOLIDAY", "COFF", "BASIC_ABSENT", "LATE"],
+          "description": "Daily attendance status"
+        },
+        "otHours": { "type": "number", "description": "Overtime hours worked on this date" },
+        "note": { "type": "string", "description": "Optional note for the day" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation (FieldValue.serverTimestamp())" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update (FieldValue.serverTimestamp())" }
+      },
+      "required": [
+        "userId",
+        "dateKey",
+        "status",
+        "otHours",
+        "note",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/payslips/{payslipId}": {
+      "schema": { "$ref": "#/entities/CloudPayslip" },
+      "description": "Per-user cloud backup and real-time sync collection of monthly payslips."
+    },
+    "/users/{userId}/attendance_days/{dayId}": {
+      "schema": { "$ref": "#/entities/AttendanceDay" },
+      "description": "Per-user calendar day attendance and daily OT logs."
+    }
+  }
+}
