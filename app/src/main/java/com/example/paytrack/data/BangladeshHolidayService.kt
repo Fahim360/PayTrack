@@ -27,6 +27,10 @@ data class HolidaySyncResult(
 object BangladeshHolidayService {
     private const val TAG = "BDHolidaySync"
 
+    fun offlineGazetteMap(year: Int): Map<String, GovtHoliday> {
+        return officialGazetteHolidays(year).associateBy { it.dateKey }
+    }
+
     suspend fun syncHolidaysForYear(year: Int): HolidaySyncResult = withContext(Dispatchers.IO) {
         val merged = linkedMapOf<String, GovtHoliday>()
 
@@ -41,8 +45,8 @@ object BangladeshHolidayService {
             val url = URL("https://date.nager.at/api/v3/PublicHolidays/$year/BD")
             val connection = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 7000
-                readTimeout = 7000
+                connectTimeout = 4000
+                readTimeout = 4000
                 setRequestProperty("Accept", "application/json")
             }
             try {

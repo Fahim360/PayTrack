@@ -10,6 +10,7 @@ class PayslipRepository(private val dao: PayslipDao) {
     val allPayslips: Flow<List<PayslipEntity>> = dao.observeAllPayslips()
     val allAttendanceDays: Flow<List<AttendanceDayEntity>> = dao.observeAllAttendanceDays()
     val allTransactions: Flow<List<TransactionEntity>> = dao.observeAllTransactions()
+    val allSalaryRevisions: Flow<List<SalaryRevisionEntity>> = dao.observeAllSalaryRevisions()
 
     suspend fun initializeIfFirstLaunch(defaultEmployeeName: String) {
         if (dao.countPayrollConfig() == 0) {
@@ -58,10 +59,21 @@ class PayslipRepository(private val dao: PayslipDao) {
         dao.deleteTransactionById(id)
     }
 
+    suspend fun getAllSalaryRevisionsOnce(): List<SalaryRevisionEntity> = dao.getAllSalaryRevisionsOnce()
+
+    suspend fun upsertSalaryRevision(revision: SalaryRevisionEntity) {
+        dao.upsertSalaryRevision(revision)
+    }
+
+    suspend fun deleteSalaryRevision(monthOrder: Int) {
+        dao.deleteSalaryRevision(monthOrder)
+    }
+
     suspend fun clearAllLocalRecords() {
         dao.clearAllPayslips()
         dao.clearAllAttendanceDays()
         dao.clearAllTransactions()
+        dao.clearAllSalaryRevisions()
     }
 
     suspend fun restoreConfigFromCloud(cloud: CloudPayrollConfig) {

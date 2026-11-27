@@ -73,4 +73,19 @@ interface PayslipDao {
 
     @Query("DELETE FROM transactions")
     suspend fun clearAllTransactions()
+
+    @Query("SELECT * FROM salary_revisions ORDER BY effectiveMonthOrder ASC")
+    fun observeAllSalaryRevisions(): Flow<List<SalaryRevisionEntity>>
+
+    @Query("SELECT * FROM salary_revisions ORDER BY effectiveMonthOrder ASC")
+    suspend fun getAllSalaryRevisionsOnce(): List<SalaryRevisionEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSalaryRevision(revision: SalaryRevisionEntity)
+
+    @Query("DELETE FROM salary_revisions WHERE effectiveMonthOrder = :monthOrder")
+    suspend fun deleteSalaryRevision(monthOrder: Int)
+
+    @Query("DELETE FROM salary_revisions")
+    suspend fun clearAllSalaryRevisions()
 }

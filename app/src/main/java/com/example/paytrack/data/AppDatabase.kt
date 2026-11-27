@@ -4,15 +4,18 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [
         PayrollConfigEntity::class,
         PayslipEntity::class,
         AttendanceDayEntity::class,
-        TransactionEntity::class
+        TransactionEntity::class,
+        SalaryRevisionEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -22,6 +25,28 @@ abstract class AppDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS salary_revisions (
+                        effectiveMonthOrder INTEGER NOT NULL PRIMARY KEY,
+                        effectiveLabel TEXT NOT NULL,
+                        basicSalary REAL NOT NULL,
+                        houseRent REAL NOT NULL,
+                        medicalAllowance REAL NOT NULL,
+                        otherFixedAllowance REAL NOT NULL,
+                        otDivisor REAL NOT NULL,
+                        customOtRate REAL NOT NULL,
+                        transportRate REAL NOT NULL,
+                        foodRate REAL NOT NULL,
+                        note TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -29,6 +54,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "paytrack_consumer_v4.db"
                 )
+                    .addMigrations(MIGRATION_4_5)
                     .fallbackToDestructiveMigration(true)
                     .build()
                 INSTANCE = instance

@@ -107,6 +107,24 @@ data class TransactionEntity(
     val note: String = ""
 )
 
+@Entity(tableName = "salary_revisions")
+data class SalaryRevisionEntity(
+    @PrimaryKey val effectiveMonthOrder: Int, // YYYYMM e.g. 202612
+    val effectiveLabel: String, // e.g. "December 2026"
+    val basicSalary: Double,
+    val houseRent: Double,
+    val medicalAllowance: Double,
+    val otherFixedAllowance: Double = 0.0,
+    val otDivisor: Double = 104.0,
+    val customOtRate: Double = 0.0,
+    val transportRate: Double = 15.0,
+    val foodRate: Double = 50.0,
+    val note: String = ""
+) {
+    val fixedGross: Double
+        get() = PayrollCalculator.round2(basicSalary + houseRent + medicalAllowance + otherFixedAllowance)
+}
+
 data class CyclePayrollBreakdown(
     val basicSalary: Double,
     val houseRent: Double,
@@ -139,6 +157,33 @@ data class PayCycleInfo(
 
 object PayrollCalculator {
     fun round2(value: Double): Double = (value * 100.0).roundToLong() / 100.0
+
+    fun activeRevisionForMonth(
+        revisions: List<SalaryRevisionEntity>,
+        monthOrder: Int
+    ): SalaryRevisionEntity? {
+        return revisions
+            .filter { it.effectiveMonthOrder <= monthOrder }
+            .maxByOrNull { it.effectiveMonthOrder }
+    }
+
+    fun effectiveConfigForMonth(
+        baseConfig: PayrollConfigEntity,
+        revisions: List<SalaryRevisionEntity>,
+        monthOrder: Int
+    ): PayrollConfigEntity {
+        val rev = activeRevisionForMonth(revisions, monthOrder) ?: return baseConfig
+        return baseConfig.copy(
+            basicSalary = rev.basicSalary,
+            houseRent = rev.houseRent,
+            medicalAllowance = rev.medicalAllowance,
+            otherFixedAllowance = rev.otherFixedAllowance,
+            otDivisor = rev.otDivisor,
+            customOtRate = rev.customOtRate,
+            transportRate = rev.transportRate,
+            foodRate = rev.foodRate
+        )
+    }
 
     fun formatCurrency(amount: Double, symbol: String = "৳"): String {
         val clean = symbol.trim().ifEmpty { "৳" }

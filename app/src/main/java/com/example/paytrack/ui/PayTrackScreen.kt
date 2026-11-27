@@ -6,7 +6,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -62,7 +61,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -77,18 +75,23 @@ import com.example.paytrack.data.PayCycleDateHelper
 import com.example.paytrack.data.PayrollCalculator
 import com.example.paytrack.data.PayrollConfigEntity
 import com.example.paytrack.data.PayslipEntity
+import com.example.paytrack.data.SalaryRevisionEntity
 import com.example.paytrack.ui.theme.JetBrainsMono
+import kotlinx.coroutines.delay
 import java.util.Calendar
 
 @Composable
 fun PayTrackScreen(
     viewModel: PayslipViewModel,
+    isSignedIn: Boolean,
+    onAuthSuccess: () -> Unit,
     onSignedOut: () -> Unit
 ) {
     val context = LocalContext.current
     val config by viewModel.config.collectAsStateWithLifecycle()
     val payslips by viewModel.payslips.collectAsStateWithLifecycle()
     val attendanceDays by viewModel.attendanceDays.collectAsStateWithLifecycle()
+    val salaryRevisions by viewModel.salaryRevisions.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val showUpdateDialog by viewModel.showUpdateDialog.collectAsStateWithLifecycle()
     val bdHolidays by viewModel.bdHolidays.collectAsStateWithLifecycle()
@@ -104,9 +107,10 @@ fun PayTrackScreen(
     var showAddPayslipDialog by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
-    // Automatically check Fahim360/PayTrack GitHub Releases whenever user enters the app with internet connection
+    // Defer GitHub Release check by 2.5s so app cold-start & offline launch stay instant
     LaunchedEffect(config.autoCheckUpdates) {
         if (config.autoCheckUpdates) {
+            delay(2500L)
             viewModel.checkForGitHubUpdate(context = context, userInitiated = false)
         }
     }
@@ -199,10 +203,10 @@ fun PayTrackScreen(
                 .background(MaterialTheme.colorScheme.background)
                 .padding(innerPadding)
         ) {
-            EmployeeHeaderBanner(
-                config = config,
-                payslips = payslips,
-                onOpenConfig = { selectedTab = 2 }
+            SimpleTopHeader(
+                selectedTab = selectedTab,
+                companyName = config.companyName,
+                employeeName = config.employeeName
             )
 
             when (selectedTab) {
@@ -215,6 +219,7 @@ fun PayTrackScreen(
                 )
                 1 -> CalendarTab(
                     config = config,
+                    salaryRevisions = salaryRevisions,
                     attendanceDays = attendanceDays,
                     bdHolidays = bdHolidays,
                     autoSyncBdHolidays = autoSyncBdHolidays,
@@ -238,6 +243,7 @@ fun PayTrackScreen(
                 )
                 2 -> ConfigTab(
                     config = config,
+                    salaryRevisions = salaryRevisions,
                     autoSyncBdHolidays = autoSyncBdHolidays,
                     holidaySyncStatus = holidaySyncStatus,
                     updateState = updateState,
@@ -254,18 +260,36 @@ fun PayTrackScreen(
                     },
                     onOpenUpdateDialog = { viewModel.reopenUpdateDialog() },
                     onSaveConfig = { updated -> viewModel.saveConfig(updated) },
+                    onScheduleSalaryChange = { y, m, basic, rent, med, other, otDiv, customOt, trans, food, note ->
+                        viewModel.scheduleSalaryChange(
+                            year = y,
+                            month1Based = m,
+                            basicSalary = basic,
+                            houseRent = rent,
+                            medicalAllowance = med,
+                            otherFixedAllowance = other,
+                            otDivisor = otDiv,
+                            customOtRate = customOt,
+                            transportRate = trans,
+                            foodRate = food,
+                            note = note
+                        )
+                    },
+                    onDeleteSalaryRevision = { monthOrder -> viewModel.deleteSalaryRevision(monthOrder) },
                     onApplyPreset = { preset -> viewModel.applyPreset(preset) },
                     onClearAllRecords = { viewModel.clearAllLocalRecords() },
                     modifier = Modifier.weight(1f)
                 )
                 3 -> BackupRestoreTab(
                     config = config,
+                    isSignedIn = isSignedIn,
                     localPayslipCount = payslips.size,
                     localAttendanceCount = attendanceDays.size,
                     cloudConfigState = cloudConfigState,
                     cloudPayslipsState = cloudPayslipsState,
                     cloudAttendanceState = cloudAttendanceState,
                     backupStatusMessage = backupStatusMessage,
+                    onAuthSuccess = onAuthSuccess,
                     onBackupNow = { viewModel.backupToCloud() },
                     onRestoreNow = { viewModel.restoreFromCloud() },
                     onSignedOut = onSignedOut,
@@ -278,6 +302,7 @@ fun PayTrackScreen(
     if (showAddPayslipDialog) {
         LogPayslipDialog(
             config = config,
+            salaryRevisions = salaryRevisions,
             onDismiss = { showAddPayslipDialog = false },
             onSave = { year, month1Based, slipNo, workDays, absDays, lateDays, offDays, holDays, cOffDays, otHrs, note ->
                 viewModel.addOrUpdateMonthlyPayslip(
@@ -316,123 +341,41 @@ fun PayTrackScreen(
 }
 
 @Composable
-private fun EmployeeHeaderBanner(
-    config: PayrollConfigEntity,
-    payslips: List<PayslipEntity>,
-    onOpenConfig: () -> Unit
+private fun SimpleTopHeader(
+    selectedTab: Int,
+    companyName: String,
+    employeeName: String
 ) {
-    val totalNetAllMonths = payslips.sumOf { it.printedNetPayable }
-    val totalOtHours = payslips.sumOf { it.otHours }
-    val symbol = config.currencySymbol
-    val profileSubtitle = listOfNotNull(
-        config.employeeName.takeIf { it.isNotBlank() },
-        config.employeeId.takeIf { it.isNotBlank() }?.let { "ID: $it" },
-        config.designation.takeIf { it.isNotBlank() }
-    ).joinToString(" • ").ifBlank { "Tap Config to set up your profile & salary" }
+    val title = when (selectedTab) {
+        1 -> "Calendar"
+        2 -> "Settings"
+        3 -> "Cloud Backup"
+        else -> companyName.ifBlank { "PayTrack" }
+    }
+    val subtitle = if (selectedTab == 0) employeeName.takeIf { it.isNotBlank() } else null
 
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-            .background(
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        MaterialTheme.colorScheme.primary,
-                        MaterialTheme.colorScheme.tertiary
-                    )
-                ),
-                shape = RoundedCornerShape(22.dp)
-            )
-            .clickable { onOpenConfig() }
-            .padding(16.dp)
-            .testTag("employee_header_banner")
+            .padding(horizontal = 18.dp, vertical = 10.dp)
+            .testTag("simple_top_header")
     ) {
-        Column {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = config.companyName.ifBlank { "PayTrack Workspace" },
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onPrimary,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Surface(
-                    color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.16f),
-                    shape = RoundedCornerShape(8.dp)
-                ) {
-                    Text(
-                        text = if (config.cycleStartDay == 1) "1st–End Cycle" else "${config.cycleStartDay}th–${config.cycleStartDay - 1}th Cycle",
-                        fontFamily = JetBrainsMono,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onBackground,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (!subtitle.isNullOrBlank()) {
             Text(
-                text = profileSubtitle,
+                text = subtitle,
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.88f),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-
-            Spacer(modifier = Modifier.height(12.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column {
-                    Text(
-                        text = "Fixed Gross",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.78f)
-                    )
-                    Text(
-                        text = PayrollCalculator.formatCurrency(config.fixedGross, symbol),
-                        fontFamily = JetBrainsMono,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onPrimary,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                Column {
-                    Text(
-                        text = "OT Rate",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.78f)
-                    )
-                    Text(
-                        text = "${PayrollCalculator.formatCurrency(config.effectiveOtRate, symbol)}/hr",
-                        fontFamily = JetBrainsMono,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onPrimary,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                Column(horizontalAlignment = Alignment.End) {
-                    Text(
-                        text = "${payslips.size} Mo Net (${trimZero(totalOtHours)}h)",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.78f)
-                    )
-                    Text(
-                        text = PayrollCalculator.formatCurrency(totalNetAllMonths, symbol),
-                        fontFamily = JetBrainsMono,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onPrimary,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
         }
     }
 }
@@ -481,15 +424,15 @@ private fun DashboardTab(
                             imageVector = Icons.Default.ReceiptLong,
                             contentDescription = "No payslips",
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(40.dp)
+                            modifier = Modifier.size(38.dp)
                         )
                         Text(
-                            text = "No Monthly Payslips Yet",
+                            text = "No Payslips Yet",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Tap '+ Log Payslip' below or track daily attendance on the Calendar tab and save your pay cycle directly here.",
+                            text = "Tap '+ Log Payslip' below or save any month from Calendar.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center
@@ -510,12 +453,12 @@ private fun DashboardTab(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Monthly Payslip Ledger",
+                        text = "Monthly Payslips",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "${payslips.size} record${if (payslips.size == 1) "" else "s"}",
+                        text = "${payslips.size} month${if (payslips.size == 1) "" else "s"}",
                         fontFamily = JetBrainsMono,
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -544,7 +487,7 @@ private fun DashboardTab(
         AlertDialog(
             onDismissRequest = { slipToDelete = null },
             title = { Text("Remove ${target.monthTitleEn}?") },
-            text = { Text("Delete payslip ${target.slipNumber} from your local ledger?") },
+            text = { Text("Delete this payslip from your device?") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -572,9 +515,13 @@ private fun PayslipItemCard(
     onToggleExpand: () -> Unit,
     onRequestDelete: () -> Unit
 ) {
-    val fixedGross = PayrollCalculator.round2(
+    val fixedSalary = PayrollCalculator.round2(
         slip.basicSalary + slip.houseRent + slip.medicalAllowance + slip.otherAllowance
     )
+    val allowancesAndBonus = PayrollCalculator.round2(
+        slip.printedTransportAllowance + slip.printedFoodAllowance + slip.attendanceBonus
+    )
+
     Card(
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -592,172 +539,99 @@ private fun PayslipItemCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = slip.monthTitleEn,
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold
-                        )
-                        if (slip.totalDeductions > 0) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.errorContainer,
-                                shape = RoundedCornerShape(6.dp)
-                            ) {
-                                Text(
-                                    text = "-${PayrollCalculator.formatCurrency(slip.totalDeductions, currencySymbol)}",
-                                    fontFamily = JetBrainsMono,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onErrorContainer,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "${slip.slipNumber} • ${slip.periodStart} to ${slip.periodEnd} (${slip.cycleCalendarDays}d)",
-                        style = MaterialTheme.typography.bodyMedium,
+                        text = slip.monthTitleEn,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    val summaryLine = buildString {
+                        append("${trimZero(slip.workingDays)}d work")
+                        if (slip.otHours > 0) append(" • ${trimZero(slip.otHours)}h OT")
+                        if (slip.basicAbsentDays > 0) append(" • ${trimZero(slip.basicAbsentDays)}d abs")
+                    }
+                    Text(
+                        text = summaryLine,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
 
-                Column(horizontalAlignment = Alignment.End) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     Text(
                         text = PayrollCalculator.formatCurrency(slip.printedNetPayable, currencySymbol),
                         fontFamily = JetBrainsMono,
-                        style = MaterialTheme.typography.titleLarge,
+                        style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary
                     )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "Net Pay",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Icon(
-                            imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                            contentDescription = if (isExpanded) "Collapse" else "Expand",
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
+                    Icon(
+                        imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = if (isExpanded) "Collapse" else "Expand",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        RoundedCornerShape(10.dp)
-                    )
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                StatPill("Work", "${trimZero(slip.workingDays)}d")
-                StatPill("Payable", "${trimZero(slip.payableDays)}d")
-                StatPill("OT", "${trimZero(slip.otHours)}h")
-                StatPill("Off/Hol", "${trimZero(slip.fridayDays + slip.holidayDays)}d")
-                StatPill("Absent", "${trimZero(slip.basicAbsentDays)}d")
-            }
-
             AnimatedVisibility(visible = isExpanded) {
-                Column(modifier = Modifier.padding(top = 14.dp)) {
+                Column(modifier = Modifier.padding(top = 12.dp)) {
                     HorizontalDivider()
                     Spacer(modifier = Modifier.height(10.dp))
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Earnings & Deductions Breakdown",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
+                            text = "${slip.periodStart} – ${slip.periodEnd}",
+                            fontFamily = JetBrainsMono,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         IconButton(
                             onClick = onRequestDelete,
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier.size(32.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.DeleteOutline,
                                 contentDescription = "Delete Payslip",
-                                tint = MaterialTheme.colorScheme.error
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
-                    Spacer(modifier = Modifier.height(6.dp))
-                    SlipRow("Basic Salary", PayrollCalculator.formatCurrency(slip.basicSalary, currencySymbol))
-                    if (slip.houseRent > 0) {
-                        SlipRow("House Rent Allowance", PayrollCalculator.formatCurrency(slip.houseRent, currencySymbol))
-                    }
-                    if (slip.medicalAllowance > 0) {
-                        SlipRow("Medical Allowance", PayrollCalculator.formatCurrency(slip.medicalAllowance, currencySymbol))
-                    }
-                    if (slip.otherAllowance > 0) {
-                        SlipRow("Other Fixed Allowance", PayrollCalculator.formatCurrency(slip.otherAllowance, currencySymbol))
-                    }
-                    if (slip.attendanceBonus > 0) {
-                        SlipRow("Attendance Bonus", PayrollCalculator.formatCurrency(slip.attendanceBonus, currencySymbol))
-                    }
+
+                    Spacer(modifier = Modifier.height(4.dp))
+                    SlipRow("Base Salary", PayrollCalculator.formatCurrency(fixedSalary, currencySymbol))
                     if (slip.printedOvertimeAmount > 0 || slip.otHours > 0) {
                         SlipRow(
-                            "Overtime (${trimZero(slip.otHours)}h × ${PayrollCalculator.formatCurrency(slip.otRate, currencySymbol)})",
+                            "Overtime (${trimZero(slip.otHours)}h)",
                             PayrollCalculator.formatCurrency(slip.printedOvertimeAmount, currencySymbol)
                         )
                     }
-                    if (slip.printedTransportAllowance > 0) {
-                        SlipRow("Transport Allowance", PayrollCalculator.formatCurrency(slip.printedTransportAllowance, currencySymbol))
-                    }
-                    if (slip.printedFoodAllowance > 0) {
-                        SlipRow("Food / Meal Allowance", PayrollCalculator.formatCurrency(slip.printedFoodAllowance, currencySymbol))
-                    }
-                    Spacer(modifier = Modifier.height(6.dp))
-                    HorizontalDivider()
-                    Spacer(modifier = Modifier.height(6.dp))
-                    SlipRow(
-                        label = "Total Gross Earnings",
-                        value = PayrollCalculator.formatCurrency(slip.printedGrossEarnings, currencySymbol),
-                        bold = true
-                    )
-                    if (slip.printedAbsentDeduction > 0 || slip.basicAbsentDays > 0) {
-                        val formulaText = PayrollCalculator.absentFormulaLabel(
-                            basicSalary = slip.basicSalary,
-                            fixedGross = fixedGross,
-                            cycleCalendarDays = slip.cycleCalendarDays,
-                            absentDays = slip.basicAbsentDays,
-                            absentRule = slip.absentRule,
-                            symbol = currencySymbol
-                        )
+                    if (allowancesAndBonus > 0) {
                         SlipRow(
-                            label = "Absent Deduction ($formulaText)",
-                            value = "-${PayrollCalculator.formatCurrency(slip.printedAbsentDeduction, currencySymbol)}",
-                            highlightError = slip.printedAbsentDeduction > 0
+                            "Allowances & Bonus",
+                            PayrollCalculator.formatCurrency(allowancesAndBonus, currencySymbol)
                         )
                     }
-                    if (slip.taxDeduction > 0) {
+                    if (slip.totalDeductions > 0) {
                         SlipRow(
-                            label = "Tax / Provident Fund",
-                            value = "-${PayrollCalculator.formatCurrency(slip.taxDeduction, currencySymbol)}",
-                            highlightError = true
-                        )
-                    }
-                    if (slip.fixedDeduction > 0) {
-                        SlipRow(
-                            label = "Fixed Deductions",
-                            value = "-${PayrollCalculator.formatCurrency(slip.fixedDeduction, currencySymbol)}",
-                            highlightError = true
+                            label = "Deductions",
+                            value = "-${PayrollCalculator.formatCurrency(slip.totalDeductions, currencySymbol)}",
+                            muted = true
                         )
                     }
                     Spacer(modifier = Modifier.height(6.dp))
                     HorizontalDivider()
                     Spacer(modifier = Modifier.height(6.dp))
                     SlipRow(
-                        label = "Net Payable",
+                        label = "Net Pay",
                         value = PayrollCalculator.formatCurrency(slip.printedNetPayable, currencySymbol),
                         bold = true
                     )
@@ -770,6 +644,7 @@ private fun PayslipItemCard(
 @Composable
 private fun LogPayslipDialog(
     config: PayrollConfigEntity,
+    salaryRevisions: List<SalaryRevisionEntity>,
     onDismiss: () -> Unit,
     onSave: (
         year: Int,
@@ -790,12 +665,8 @@ private fun LogPayslipDialog(
     }
     var yearText by remember { mutableStateOf(defaultYear.toString()) }
     var monthText by remember { mutableStateOf(defaultMonth.toString()) }
-    var slipNumber by remember { mutableStateOf("PAY/${defaultYear * 100 + defaultMonth}") }
-    var workDaysText by remember { mutableStateOf("25") }
+    var workDaysText by remember { mutableStateOf("26") }
     var absentDaysText by remember { mutableStateOf("0") }
-    var offDaysText by remember { mutableStateOf("4") }
-    var holidayDaysText by remember { mutableStateOf("1") }
-    var cOffDaysText by remember { mutableStateOf("0") }
     var otHoursText by remember { mutableStateOf("0") }
     var noteText by remember { mutableStateOf("") }
 
@@ -804,8 +675,11 @@ private fun LogPayslipDialog(
     val cycle = remember(parsedYear, parsedMonth, config.cycleStartDay) {
         PayCycleDateHelper.generateCycle(parsedYear, parsedMonth, config.cycleStartDay)
     }
+    val activeConfig = remember(config, salaryRevisions, cycle.monthOrder) {
+        PayrollCalculator.effectiveConfigForMonth(config, salaryRevisions, cycle.monthOrder)
+    }
     val preview = PayrollCalculator.calculateCyclePayroll(
-        config = config,
+        config = activeConfig,
         cycleCalendarDays = cycle.dates.size,
         workingDays = workDaysText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0,
         absentDays = absentDaysText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0,
@@ -817,11 +691,11 @@ private fun LogPayslipDialog(
         onDismissRequest = onDismiss,
         title = {
             Column {
-                Text("Log Monthly Payslip", fontWeight = FontWeight.Bold)
+                Text("Log Payslip", fontWeight = FontWeight.Bold)
                 Text(
-                    text = "${cycle.monthTitle} (${cycle.periodStart} – ${cycle.periodEnd}, ${cycle.dates.size}d)",
+                    text = cycle.monthTitle,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.primary
                 )
             }
         },
@@ -848,13 +722,6 @@ private fun LogPayslipDialog(
                         modifier = Modifier.weight(1f)
                     )
                 }
-                OutlinedTextField(
-                    value = slipNumber,
-                    onValueChange = { slipNumber = it },
-                    label = { Text("Slip Reference No.") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = workDaysText,
@@ -865,16 +732,6 @@ private fun LogPayslipDialog(
                         modifier = Modifier.weight(1f)
                     )
                     OutlinedTextField(
-                        value = absentDaysText,
-                        onValueChange = { absentDaysText = it },
-                        label = { Text("Absent Days") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
                         value = otHoursText,
                         onValueChange = { otHoursText = it },
                         label = { Text("OT Hours") },
@@ -882,40 +739,24 @@ private fun LogPayslipDialog(
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
-                    OutlinedTextField(
-                        value = offDaysText,
-                        onValueChange = { offDaysText = it },
-                        label = { Text("Off Days") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
-                        value = holidayDaysText,
-                        onValueChange = { holidayDaysText = it },
-                        label = { Text("Holidays") },
+                        value = absentDaysText,
+                        onValueChange = { absentDaysText = it },
+                        label = { Text("Absent Days") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
                     OutlinedTextField(
-                        value = cOffDaysText,
-                        onValueChange = { cOffDaysText = it },
-                        label = { Text("C-Off") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        value = noteText,
+                        onValueChange = { noteText = it },
+                        label = { Text("Note") },
                         singleLine = true,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1.3f)
                     )
                 }
-                OutlinedTextField(
-                    value = noteText,
-                    onValueChange = { noteText = it },
-                    label = { Text("Optional Note") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
 
                 Surface(
                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
@@ -924,22 +765,20 @@ private fun LogPayslipDialog(
                 ) {
                     Column(
                         modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         SlipRow(
-                            "Gross Earnings",
-                            PayrollCalculator.formatCurrency(preview.grossEarnings, config.currencySymbol)
-                        )
-                        SlipRow(
-                            "Deductions",
-                            "-${PayrollCalculator.formatCurrency(preview.totalDeductions, config.currencySymbol)}",
-                            highlightError = preview.totalDeductions > 0
-                        )
-                        SlipRow(
-                            "Net Payable",
-                            PayrollCalculator.formatCurrency(preview.netPayable, config.currencySymbol),
+                            "Estimated Net Pay",
+                            PayrollCalculator.formatCurrency(preview.netPayable, activeConfig.currencySymbol),
                             bold = true
                         )
+                        if (preview.totalDeductions > 0) {
+                            SlipRow(
+                                "Deductions",
+                                "-${PayrollCalculator.formatCurrency(preview.totalDeductions, activeConfig.currencySymbol)}",
+                                muted = true
+                            )
+                        }
                     }
                 }
             }
@@ -947,23 +786,26 @@ private fun LogPayslipDialog(
         confirmButton = {
             Button(
                 onClick = {
+                    val workDays = workDaysText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                    val absDays = absentDaysText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                    val remainingOff = (cycle.dates.size - workDays - absDays).coerceAtLeast(0.0)
                     onSave(
                         parsedYear,
                         parsedMonth,
-                        slipNumber.trim(),
-                        workDaysText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0,
-                        absentDaysText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0,
+                        "PAY/${cycle.monthOrder}",
+                        workDays,
+                        absDays,
                         0.0,
-                        offDaysText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0,
-                        holidayDaysText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0,
-                        cOffDaysText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0,
+                        remainingOff,
+                        0.0,
+                        0.0,
                         otHoursText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0,
                         noteText.trim()
                     )
                 },
                 modifier = Modifier.testTag("dialog_save_payslip_button")
             ) {
-                Text("Save Payslip")
+                Text("Save")
             }
         },
         dismissButton = {
@@ -974,32 +816,14 @@ private fun LogPayslipDialog(
     )
 }
 
-private fun trimZero(v: Double): String = if (v % 1.0 == 0.0) v.toInt().toString() else v.toString()
-
-@Composable
-private fun StatPill(label: String, value: String) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Text(
-            text = value,
-            fontFamily = JetBrainsMono,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Bold
-        )
-    }
-}
-
 @Composable
 private fun SlipRow(
     label: String,
     value: String,
     bold: Boolean = false,
-    highlightError: Boolean = false
+    muted: Boolean = false
 ) {
+    val textColor = if (muted) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1011,15 +835,17 @@ private fun SlipRow(
             text = label,
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
-            color = if (highlightError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+            color = textColor,
             modifier = Modifier.weight(1f)
         )
         Text(
             text = value,
             fontFamily = JetBrainsMono,
             style = MaterialTheme.typography.bodyMedium,
-            fontWeight = if (bold || highlightError) FontWeight.Bold else FontWeight.Medium,
-            color = if (highlightError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+            fontWeight = if (bold) FontWeight.Bold else FontWeight.Medium,
+            color = textColor
         )
     }
 }
+
+private fun trimZero(v: Double): String = if (v % 1.0 == 0.0) v.toInt().toString() else v.toString()

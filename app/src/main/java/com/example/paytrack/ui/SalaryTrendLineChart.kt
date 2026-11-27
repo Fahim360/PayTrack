@@ -6,7 +6,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -17,7 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ShowChart
@@ -37,7 +35,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
@@ -98,12 +95,12 @@ fun SalaryTrendLineChartCard(
                     modifier = Modifier.size(36.dp)
                 )
                 Text(
-                    text = "Earnings & Deduction Analytics",
+                    text = "Monthly Pay Trend",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Log a monthly payslip or save a cycle from your Calendar to visualize your unlimited earnings & deduction trends.",
+                    text = "Log a payslip or save a month from Calendar to see your monthly pay chart.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
@@ -118,9 +115,7 @@ fun SalaryTrendLineChartCard(
         val activeSlip = chartSlips.getOrNull(selectedIndex) ?: chartSlips.last()
 
         val netColor = MaterialTheme.colorScheme.primary
-        val grossColor = MaterialTheme.colorScheme.tertiary
-        val deductionColor = MaterialTheme.colorScheme.error
-        val gridColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.16f)
+        val gridColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.14f)
 
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
@@ -130,42 +125,44 @@ fun SalaryTrendLineChartCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Salary & Deduction Trend",
+                        text = "Monthly Pay",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "${chartSlips.size} month${if (chartSlips.size == 1) "" else "s"} tracked • Tap any point",
-                        style = MaterialTheme.typography.bodyMedium,
+                        text = "${chartSlips.size} month${if (chartSlips.size == 1) "" else "s"} • Tap any point",
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    ChartRange.entries.forEach { range ->
-                        FilterChip(
-                            selected = selectedRange == range,
-                            onClick = { selectedRange = range },
-                            label = {
-                                Text(
-                                    text = range.label,
-                                    style = MaterialTheme.typography.labelMedium
-                                )
-                            },
-                            modifier = Modifier.testTag("chart_range_${range.label}")
-                        )
+                if (allSorted.size > 6) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        ChartRange.entries.forEach { range ->
+                            FilterChip(
+                                selected = selectedRange == range,
+                                onClick = { selectedRange = range },
+                                label = {
+                                    Text(
+                                        text = range.label,
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                },
+                                modifier = Modifier.testTag("chart_range_${range.label}")
+                            )
+                        }
                     }
                 }
             }
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Interactive Tooltip Card
+            // Clean Tooltip Strip (Net Pay focus, zero deduction clutter)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                         RoundedCornerShape(12.dp)
                     )
                     .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -178,38 +175,34 @@ fun SalaryTrendLineChartCard(
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold
                     )
+                    val meta = buildString {
+                        append("${trimChartZero(activeSlip.workingDays)}d work")
+                        if (activeSlip.otHours > 0) {
+                            append(" • ${trimChartZero(activeSlip.otHours)}h OT")
+                        }
+                    }
                     Text(
-                        text = "${activeSlip.cycleCalendarDays}d cycle • ${activeSlip.otHours}h OT",
-                        style = MaterialTheme.typography.bodyMedium,
+                        text = meta,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Column(horizontalAlignment = Alignment.End) {
-                    Text(
-                        text = "Net: ${PayrollCalculator.formatCurrency(activeSlip.printedNetPayable, currencySymbol)}",
-                        fontFamily = JetBrainsMono,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = netColor
-                    )
-                    Text(
-                        text = "Gross: ${PayrollCalculator.formatCurrency(activeSlip.printedGrossEarnings, currencySymbol)} • Ded: ${PayrollCalculator.formatCurrency(activeSlip.totalDeductions, currencySymbol)}",
-                        fontFamily = JetBrainsMono,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (activeSlip.totalDeductions > 0) deductionColor else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                Text(
+                    text = PayrollCalculator.formatCurrency(activeSlip.printedNetPayable, currencySymbol),
+                    fontFamily = JetBrainsMono,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = netColor
+                )
             }
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Dynamic Y-Axis bounds that adapt to ANY salary scale & currency
-            val highestEarnings = chartSlips.maxOf { maxOf(it.printedGrossEarnings, it.printedNetPayable) }
-            val lowestEarnings = chartSlips.minOf { minOf(it.printedGrossEarnings, it.printedNetPayable) }
-            val span = (highestEarnings - lowestEarnings).coerceAtLeast(highestEarnings * 0.15).coerceAtLeast(100.0)
-            val maxSalary = highestEarnings + span * 0.15
-            val minSalary = (lowestEarnings - span * 0.15).coerceAtLeast(0.0)
-            val maxDeduction = (chartSlips.maxOf { it.totalDeductions } * 1.4).coerceAtLeast(100.0)
+            val highestNet = chartSlips.maxOf { it.printedNetPayable }
+            val lowestNet = chartSlips.minOf { it.printedNetPayable }
+            val span = (highestNet - lowestNet).coerceAtLeast(highestNet * 0.15).coerceAtLeast(100.0)
+            val maxSalary = highestNet + span * 0.15
+            val minSalary = (lowestNet - span * 0.15).coerceAtLeast(0.0)
 
             BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                 val minCanvasWidth = maxWidth
@@ -227,7 +220,7 @@ fun SalaryTrendLineChartCard(
                     Canvas(
                         modifier = Modifier
                             .width(computedWidth)
-                            .height(180.dp)
+                            .height(156.dp)
                             .pointerInput(chartSlips) {
                                 detectTapGestures { tapOffset ->
                                     if (chartSlips.size > 1) {
@@ -249,13 +242,13 @@ fun SalaryTrendLineChartCard(
                         val padLeft = 20.dp.toPx()
                         val padRight = 20.dp.toPx()
                         val padTop = 14.dp.toPx()
-                        val padBottom = 16.dp.toPx()
+                        val padBottom = 14.dp.toPx()
                         val chartW = (size.width - padLeft - padRight).coerceAtLeast(1f)
                         val chartH = (size.height - padTop - padBottom).coerceAtLeast(1f)
 
                         val dashEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
-                        for (i in 0..3) {
-                            val y = padTop + (chartH / 3f) * i
+                        for (i in 0..2) {
+                            val y = padTop + (chartH / 2f) * i
                             drawLine(
                                 color = gridColor,
                                 start = Offset(padLeft, y),
@@ -276,25 +269,14 @@ fun SalaryTrendLineChartCard(
                             return (padTop + chartH * (1.0 - ratio)).toFloat()
                         }
 
-                        fun deductionToY(value: Double): Float {
-                            val ratio = (value / maxDeduction).coerceIn(0.0, 1.0)
-                            return (padTop + chartH * (1.0 - ratio * 0.42)).toFloat()
-                        }
-
-                        val grossPoints = chartSlips.mapIndexed { idx, s ->
-                            Offset(xFor(idx), salaryToY(s.printedGrossEarnings))
-                        }
                         val netPoints = chartSlips.mapIndexed { idx, s ->
                             Offset(xFor(idx), salaryToY(s.printedNetPayable))
                         }
-                        val dedPoints = chartSlips.mapIndexed { idx, s ->
-                            Offset(xFor(idx), deductionToY(s.totalDeductions))
-                        }
 
-                        // Vertical active guide
+                        // Subtle active vertical guide
                         val selX = xFor(selectedIndex.coerceIn(0, count - 1))
                         drawLine(
-                            color = netColor.copy(alpha = 0.3f),
+                            color = netColor.copy(alpha = 0.28f),
                             start = Offset(selX, padTop),
                             end = Offset(selX, padTop + chartH),
                             strokeWidth = 2.dp.toPx(),
@@ -322,7 +304,7 @@ fun SalaryTrendLineChartCard(
                                 path = areaPath,
                                 brush = Brush.verticalGradient(
                                     colors = listOf(
-                                        netColor.copy(alpha = 0.18f),
+                                        netColor.copy(alpha = 0.2f),
                                         netColor.copy(alpha = 0.0f)
                                     ),
                                     startY = padTop,
@@ -330,36 +312,29 @@ fun SalaryTrendLineChartCard(
                                 )
                             )
                             drawPath(
-                                path = buildSmoothPath(grossPoints),
-                                color = grossColor.copy(alpha = 0.65f),
-                                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
-                            )
-                            drawPath(
                                 path = buildSmoothPath(netPoints),
                                 color = netColor,
                                 style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
-                            )
-                            drawPath(
-                                path = buildSmoothPath(dedPoints),
-                                color = deductionColor.copy(alpha = 0.85f),
-                                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
                             )
                         }
 
                         for (i in chartSlips.indices) {
                             val isSel = i == selectedIndex
-                            val dotRadius = if (isSel) 5.5.dp.toPx() else 3.5.dp.toPx()
-                            drawCircle(color = grossColor, radius = dotRadius * 0.85f, center = grossPoints[i])
-                            drawCircle(color = netColor, radius = dotRadius, center = netPoints[i])
+                            if (isSel) {
+                                drawCircle(
+                                    color = netColor.copy(alpha = 0.22f),
+                                    radius = 9.dp.toPx(),
+                                    center = netPoints[i]
+                                )
+                            }
                             drawCircle(
-                                color = deductionColor,
-                                radius = if (chartSlips[i].totalDeductions > 0) 5.dp.toPx() else 2.8.dp.toPx(),
-                                center = dedPoints[i]
+                                color = netColor,
+                                radius = if (isSel) 5.dp.toPx() else 3.5.dp.toPx(),
+                                center = netPoints[i]
                             )
                         }
                     }
 
-                    // X-axis Month Labels (shows short month + 2-digit year for multi-year clarity)
                     Row(
                         modifier = Modifier
                             .width(computedWidth)
@@ -384,37 +359,8 @@ fun SalaryTrendLineChartCard(
                     }
                 }
             }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                LegendItem(color = netColor, label = "Net Pay")
-                LegendItem(color = grossColor, label = "Gross")
-                LegendItem(color = deductionColor, label = "Deductions")
-            }
         }
     }
 }
 
-@Composable
-private fun LegendItem(color: Color, label: String) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(9.dp)
-                .background(color, CircleShape)
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-    }
-}
+private fun trimChartZero(v: Double): String = if (v % 1.0 == 0.0) v.toInt().toString() else v.toString()
