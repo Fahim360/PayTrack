@@ -89,6 +89,18 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidCloudTransaction(data, userId) {
+      return data.userId is string && data.userId == userId && data.userId.size() <= 128 &&
+             data.merchant is string && data.merchant.size() >= 1 && data.merchant.size() <= 140 &&
+             data.amount is number && data.amount >= 0 &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 50 &&
+             data.dateKey is string && data.dateKey.size() >= 1 && data.dateKey.size() <= 20 &&
+             data.suggestedByAi is bool &&
+             data.note is string && data.note.size() <= 300 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     match /users/{userId}/config/{configId} {
       allow get: if isOwner(userId) && isValidId(configId);
       allow list: if isOwner(userId);
@@ -196,6 +208,35 @@ service cloud.firestore {
                        ]);
 
       allow delete: if isOwner(userId) && isValidId(dayId);
+    }
+
+    match /users/{userId}/transactions/{transactionId} {
+      allow get: if isOwner(userId) && isValidId(transactionId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(transactionId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'merchant', 'amount', 'category', 'dateKey',
+                         'suggestedByAi', 'note', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'merchant', 'amount', 'category', 'dateKey',
+                         'suggestedByAi', 'note', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidCloudTransaction(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(transactionId) &&
+                       isValidCloudTransaction(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'merchant', 'amount', 'category', 'dateKey',
+                         'suggestedByAi', 'note', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(transactionId);
     }
   }
 }

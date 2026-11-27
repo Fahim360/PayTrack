@@ -9,6 +9,7 @@ class PayslipRepository(private val dao: PayslipDao) {
 
     val allPayslips: Flow<List<PayslipEntity>> = dao.observeAllPayslips()
     val allAttendanceDays: Flow<List<AttendanceDayEntity>> = dao.observeAllAttendanceDays()
+    val allTransactions: Flow<List<TransactionEntity>> = dao.observeAllTransactions()
 
     suspend fun initializeIfFirstLaunch(defaultEmployeeName: String) {
         if (dao.countPayrollConfig() == 0) {
@@ -34,6 +35,8 @@ class PayslipRepository(private val dao: PayslipDao) {
 
     suspend fun getAllAttendanceDaysOnce(): List<AttendanceDayEntity> = dao.getAllAttendanceDaysOnce()
 
+    suspend fun getAllTransactionsOnce(): List<TransactionEntity> = dao.getAllTransactionsOnce()
+
     suspend fun upsertPayslipForMonth(payslip: PayslipEntity) {
         val existing = dao.getPayslipByMonthOrder(payslip.monthOrder)
         if (existing != null) {
@@ -47,12 +50,22 @@ class PayslipRepository(private val dao: PayslipDao) {
         dao.deletePayslipById(id)
     }
 
+    suspend fun insertTransaction(transaction: TransactionEntity) {
+        dao.insertTransaction(transaction)
+    }
+
+    suspend fun deleteTransaction(id: Int) {
+        dao.deleteTransactionById(id)
+    }
+
     suspend fun clearAllLocalRecords() {
         dao.clearAllPayslips()
         dao.clearAllAttendanceDays()
+        dao.clearAllTransactions()
     }
 
     suspend fun restoreConfigFromCloud(cloud: CloudPayrollConfig) {
+        val currentLocal = dao.getPayrollConfigOnce()
         val modeParts = cloud.allowanceMode.split("|")
         val tMode = modeParts.getOrNull(0)?.takeIf { it == "MONTHLY" || it == "DAILY" } ?: "DAILY"
         val fMode = modeParts.getOrNull(1)?.takeIf { it == "MONTHLY" || it == "DAILY" } ?: "DAILY"
@@ -79,7 +92,9 @@ class PayslipRepository(private val dao: PayslipDao) {
                 weeklyOffDay = cloud.weeklyOffDay,
                 absentRule = cloud.absentRule,
                 taxPercent = cloud.taxPercent,
-                fixedDeduction = cloud.fixedDeduction
+                fixedDeduction = cloud.fixedDeduction,
+                githubRepo = currentLocal?.githubRepo ?: com.example.paytrack.BuildConfig.GITHUB_RELEASE_REPO,
+                autoCheckUpdates = currentLocal?.autoCheckUpdates ?: true
             )
         )
     }
@@ -150,6 +165,23 @@ class PayslipRepository(private val dao: PayslipDao) {
             )
         }
         dao.upsertAllAttendanceDays(entities)
+    }
+
+    suspend fun replaceTransactionsFromCloud(cloudTxs: List<CloudTransaction>) {
+        if (cloudTxs.isEmpty()) return
+        dao.clearAllTransactions()
+        val entities = cloudTxs.map {
+            TransactionEntity(
+                merchant = it.merchant,
+                amount = it.amount,
+                category = it.category,
+                dateKey = it.dateKey,
+                suggestedByAi = it.suggestedByAi,
+                aiConfidence = if (it.suggestedByAi) 0.9 else 0.0,
+                note = it.note
+            )
+        }
+        dao.insertAllTransactions(entities)
     }
 
     suspend fun upsertAttendanceDay(day: AttendanceDayEntity) {

@@ -38,6 +38,7 @@ import androidx.credentials.CredentialManager
 import com.example.paytrack.data.CloudAttendanceDay
 import com.example.paytrack.data.CloudPayrollConfig
 import com.example.paytrack.data.CloudPayslip
+import com.example.paytrack.data.CloudTransaction
 import com.example.paytrack.data.PayrollConfigEntity
 import com.example.paytrack.ui.theme.JetBrainsMono
 import com.google.firebase.Firebase
@@ -48,9 +49,11 @@ fun BackupRestoreTab(
     config: PayrollConfigEntity,
     localPayslipCount: Int,
     localAttendanceCount: Int,
+    localTransactionCount: Int,
     cloudConfigState: UiState<CloudPayrollConfig?>,
     cloudPayslipsState: UiState<List<CloudPayslip>>,
     cloudAttendanceState: UiState<List<CloudAttendanceDay>>,
+    cloudTransactionsState: UiState<List<CloudTransaction>>,
     backupStatusMessage: String?,
     onBackupNow: () -> Unit,
     onRestoreNow: () -> Unit,
@@ -142,7 +145,7 @@ fun BackupRestoreTab(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Your company profile, salary rules, unlimited monthly payslips, and daily calendar logs are privately isolated to your Google account in Cloud Firestore.",
+                    text = "Your company profile, salary rules, unlimited monthly payslips, daily calendar logs, and smart spending records are privately isolated to your Google account in Cloud Firestore.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -152,6 +155,7 @@ fun BackupRestoreTab(
                 StatusMetricRow("Local Company Profile", config.companyName.ifBlank { "Not configured" })
                 StatusMetricRow("Local Payslips", "$localPayslipCount months")
                 StatusMetricRow("Local Calendar Logs", "$localAttendanceCount days")
+                StatusMetricRow("Local Transactions", "$localTransactionCount items")
 
                 HorizontalDivider()
 
@@ -170,10 +174,16 @@ fun BackupRestoreTab(
                     is UiState.Success -> "${cloudAttendanceState.data.size} days"
                     is UiState.Error -> "Sync error"
                 }
+                val cloudTransactionsSummary = when (cloudTransactionsState) {
+                    is UiState.Loading -> "Syncing..."
+                    is UiState.Success -> "${cloudTransactionsState.data.size} items"
+                    is UiState.Error -> "Sync error"
+                }
 
                 StatusMetricRow("Cloud Company Config", cloudConfigSummary, accent = true)
                 StatusMetricRow("Cloud Payslips", cloudPayslipSummary, accent = true)
                 StatusMetricRow("Cloud Calendar Logs", cloudAttendanceSummary, accent = true)
+                StatusMetricRow("Cloud Transactions", cloudTransactionsSummary, accent = true)
 
                 if (!backupStatusMessage.isNullOrBlank()) {
                     Text(

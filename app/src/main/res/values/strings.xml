@@ -1,10 +1,11 @@
 <resources>
     <string name="app_name">PayTrack</string>
     <string name="nav_dashboard">Overview</string>
+    <string name="nav_spending">Spending</string>
     <string name="nav_calendar">Calendar</string>
     <string name="nav_config">Config</string>
     <string name="nav_backup">Cloud</string>
     <string name="sign_in_with_google">Continue with Google</string>
-    <string name="auth_tagline">Personal Payroll, Attendance &amp; Earnings Analytics</string>
-    <string name="auth_description">Configure your company salary structure, track unlimited pay cycles with automatic holiday sync, and keep every payslip safely backed up in the cloud.</string>
+    <string name="auth_tagline">Personal Payroll, Smart Spending &amp; Attendance</string>
+    <string name="auth_description">Configure your company salary structure, auto-categorize transactions with AI, track unlimited pay cycles with BD holiday sync, and back up securely to the cloud.</string>
 </resources>

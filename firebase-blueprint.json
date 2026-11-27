@@ -134,6 +134,33 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "CloudTransaction": {
+      "title": "CloudTransaction",
+      "description": "A user spending transaction with merchant description and AI-suggested category label.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "merchant": { "type": "string", "description": "Merchant name or transaction description" },
+        "amount": { "type": "number", "description": "Transaction amount" },
+        "category": { "type": "string", "description": "Assigned or AI-suggested label (e.g., Groceries, Utilities, Rent)" },
+        "dateKey": { "type": "string", "description": "ISO date YYYY-MM-DD" },
+        "suggestedByAi": { "type": "boolean", "description": "True if label was suggested by Gemini AI" },
+        "note": { "type": "string", "description": "Optional memo or AI reason" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation (FieldValue.serverTimestamp())" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update (FieldValue.serverTimestamp())" }
+      },
+      "required": [
+        "userId",
+        "merchant",
+        "amount",
+        "category",
+        "dateKey",
+        "suggestedByAi",
+        "note",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -148,6 +175,10 @@
     "/users/{userId}/attendance_days/{dayId}": {
       "schema": { "$ref": "#/entities/AttendanceDay" },
       "description": "Per-user calendar day attendance and daily OT logs."
+    },
+    "/users/{userId}/transactions/{transactionId}": {
+      "schema": { "$ref": "#/entities/CloudTransaction" },
+      "description": "Per-user spending transactions with automated AI categorization labels."
     }
   }
 }

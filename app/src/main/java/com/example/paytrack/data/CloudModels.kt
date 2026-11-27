@@ -78,6 +78,21 @@ data class CloudAttendanceDay(
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
+@Keep
+@IgnoreExtraProperties
+data class CloudTransaction(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val merchant: String = "",
+    val amount: Double = 0.0,
+    val category: String = "Other",
+    val dateKey: String = "",
+    val suggestedByAi: Boolean = false,
+    val note: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
 enum class OperationType(val value: String) {
     CREATE("create"),
     UPDATE("update"),

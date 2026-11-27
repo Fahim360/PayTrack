@@ -14,7 +14,9 @@ android {
         minSdk = 24
         targetSdk = 36
         versionCode = 1
-        versionName = "1.0"
+        versionName = "1.0.0"
+        // Set your GitHub "owner/repo" (e.g. "username/PayTrack") before releasing on GitHub
+        buildConfigField("String", "GITHUB_RELEASE_REPO", "\"\"")
     }
 
     signingConfigs {
@@ -76,6 +78,9 @@ dependencies {
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.firestore)
     implementation(libs.firebase.auth)
+    implementation(libs.firebase.ai)
+    implementation(libs.firebase.appcheck.recaptcha)
+    implementation(libs.firebase.appcheck.debug)
     implementation(libs.androidx.credentials)
     implementation(libs.androidx.credentials.play.services)
     implementation(libs.googleid)

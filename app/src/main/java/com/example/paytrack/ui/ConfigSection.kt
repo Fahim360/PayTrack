@@ -25,11 +25,13 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.EventAvailable
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -53,6 +55,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.paytrack.BuildConfig
+import com.example.paytrack.data.AppUpdateState
 import com.example.paytrack.data.PayrollCalculator
 import com.example.paytrack.data.PayrollConfigEntity
 import com.example.paytrack.ui.theme.JetBrainsMono
@@ -63,8 +67,11 @@ fun ConfigTab(
     config: PayrollConfigEntity,
     autoSyncBdHolidays: Boolean,
     holidaySyncStatus: String,
+    updateState: AppUpdateState,
     onToggleAutoSyncBdHolidays: (Boolean) -> Unit,
     onForceSyncHolidays: () -> Unit,
+    onCheckForUpdateNow: (repoSlug: String) -> Unit,
+    onOpenUpdateDialog: () -> Unit,
     onSaveConfig: (PayrollConfigEntity) -> Unit,
     onApplyPreset: (PayrollConfigEntity) -> Unit,
     onClearAllRecords: () -> Unit,
@@ -96,6 +103,8 @@ fun ConfigTab(
     var absentRule by remember { mutableStateOf(config.absentRule) }
     var taxPercentText by remember { mutableStateOf(formatPlain(config.taxPercent)) }
     var fixedDeductionText by remember { mutableStateOf(formatPlain(config.fixedDeduction)) }
+    var githubRepoText by remember { mutableStateOf(config.githubRepo) }
+    var autoCheckUpdates by remember { mutableStateOf(config.autoCheckUpdates) }
 
     var showClearDialog by remember { mutableStateOf(false) }
 
@@ -123,6 +132,8 @@ fun ConfigTab(
         absentRule = config.absentRule
         taxPercentText = formatPlain(config.taxPercent)
         fixedDeductionText = formatPlain(config.fixedDeduction)
+        githubRepoText = config.githubRepo
+        autoCheckUpdates = config.autoCheckUpdates
     }
 
     val liveBasic = basicText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
@@ -600,6 +611,109 @@ fun ConfigTab(
             }
         }
 
+        // Section 5: GitHub Release Auto-Updater
+        ConfigSectionCard(
+            title = "GitHub Release Auto-Updates",
+            subtitle = "Installed version v${BuildConfig.VERSION_NAME}. Automatically prompt users to download & install new GitHub Releases.",
+            icon = Icons.Default.SystemUpdate
+        ) {
+            OutlinedTextField(
+                value = githubRepoText,
+                onValueChange = { githubRepoText = it },
+                label = { Text("GitHub Repository (owner/repo)") },
+                placeholder = { Text("e.g. yourusername/PayTrack") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("config_github_repo_input")
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Auto-check updates on launch",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Pop up when a newer GitHub release is live",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = autoCheckUpdates,
+                    onCheckedChange = { autoCheckUpdates = it },
+                    modifier = Modifier.testTag("config_auto_update_switch")
+                )
+            }
+
+            val updateStatusText = when (updateState) {
+                is AppUpdateState.Idle -> "Current app version: v${BuildConfig.VERSION_NAME}"
+                is AppUpdateState.Checking -> "Checking GitHub Releases..."
+                is AppUpdateState.UpToDate -> "Up to date (v${updateState.currentVersion})"
+                is AppUpdateState.UpdateAvailable -> "New release available: ${updateState.release.tagName}"
+                is AppUpdateState.Downloading -> "Downloading ${updateState.release.tagName} (${updateState.progressPercent}%)"
+                is AppUpdateState.ReadyToInstall -> "Downloaded ${updateState.release.tagName} — ready to install"
+                is AppUpdateState.Error -> updateState.message
+            }
+            Text(
+                text = updateStatusText,
+                fontFamily = JetBrainsMono,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (updateState is AppUpdateState.Error) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.primary
+                }
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = { onCheckForUpdateNow(githubRepoText) },
+                    enabled = updateState !is AppUpdateState.Checking && updateState !is AppUpdateState.Downloading,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("config_check_update_button")
+                ) {
+                    if (updateState is AppUpdateState.Checking) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.SystemUpdate,
+                            contentDescription = "Check for Updates",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Text(
+                        text = "Check Updates",
+                        modifier = Modifier.padding(start = 6.dp)
+                    )
+                }
+                if (updateState is AppUpdateState.UpdateAvailable ||
+                    updateState is AppUpdateState.Downloading ||
+                    updateState is AppUpdateState.ReadyToInstall
+                ) {
+                    Button(
+                        onClick = onOpenUpdateDialog,
+                        modifier = Modifier.testTag("config_open_update_dialog_button")
+                    ) {
+                        Text("Install")
+                    }
+                }
+            }
+        }
+
         // Primary Save Action
         Button(
             onClick = {
@@ -626,7 +740,9 @@ fun ConfigTab(
                     weeklyOffDay = weeklyOffDay,
                     absentRule = absentRule,
                     taxPercent = taxPercentText.toDoubleOrNull()?.coerceIn(0.0, 60.0) ?: 0.0,
-                    fixedDeduction = fixedDeductionText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                    fixedDeduction = fixedDeductionText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0,
+                    githubRepo = githubRepoText.trim(),
+                    autoCheckUpdates = autoCheckUpdates
                 )
                 onSaveConfig(updated)
             },

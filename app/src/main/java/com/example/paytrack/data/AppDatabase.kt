@@ -6,8 +6,13 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 
 @Database(
-    entities = [PayrollConfigEntity::class, PayslipEntity::class, AttendanceDayEntity::class],
-    version = 3,
+    entities = [
+        PayrollConfigEntity::class,
+        PayslipEntity::class,
+        AttendanceDayEntity::class,
+        TransactionEntity::class
+    ],
+    version = 4,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -22,7 +27,7 @@ abstract class AppDatabase : RoomDatabase() {
                 val instance = Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
-                    "paytrack_consumer_v3.db"
+                    "paytrack_consumer_v4.db"
                 )
                     .fallbackToDestructiveMigration(true)
                     .build()

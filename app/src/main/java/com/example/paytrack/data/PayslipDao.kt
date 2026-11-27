@@ -55,4 +55,22 @@ interface PayslipDao {
 
     @Query("DELETE FROM attendance_days")
     suspend fun clearAllAttendanceDays()
+
+    @Query("SELECT * FROM transactions ORDER BY dateKey DESC, id DESC")
+    fun observeAllTransactions(): Flow<List<TransactionEntity>>
+
+    @Query("SELECT * FROM transactions ORDER BY dateKey DESC, id DESC")
+    suspend fun getAllTransactionsOnce(): List<TransactionEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertTransaction(transaction: TransactionEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllTransactions(transactions: List<TransactionEntity>)
+
+    @Query("DELETE FROM transactions WHERE id = :id")
+    suspend fun deleteTransactionById(id: Int)
+
+    @Query("DELETE FROM transactions")
+    suspend fun clearAllTransactions()
 }

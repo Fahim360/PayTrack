@@ -236,4 +236,45 @@ test("Cross-user isolation: Alice cannot read or modify Bob's config, payslips, 
     })
   );
   await assertFails(aliceDb.collection("users").doc(BOB_UID).collection("payslips").get());
+  await assertFails(aliceDb.collection("users").doc(BOB_UID).collection("transactions").get());
+});
+
+test("Authenticated owner: valid transaction create, list, partial update, and delete succeed", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const created = new Date(Date.now() - 10000);
+  const txRef = aliceDb.collection("users").doc(ALICE_UID).collection("transactions").doc("tx_1");
+
+  await assertSucceeds(
+    txRef.set({
+      userId: ALICE_UID,
+      merchant: "Shwapno Supermarket",
+      amount: 1450.0,
+      category: "Groceries",
+      dateKey: "2026-11-27",
+      suggestedByAi: true,
+      note: "Weekly vegetables and rice",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("transactions").get()
+  );
+
+  await assertSucceeds(
+    txRef.update({
+      category: "Utilities",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  await assertFails(
+    txRef.update({
+      amount: -50.0,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  await assertSucceeds(txRef.delete());
 });

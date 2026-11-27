@@ -300,4 +300,84 @@ class CloudBackupRepository(private val db: FirebaseFirestore) {
             Result.failure(e)
         }
     }
+
+    fun observeCloudTransactions(userId: String): Flow<List<CloudTransaction>> = flow {
+        val uid = requireUserId()
+        check(uid == userId) { "Authenticated user mismatch" }
+        val path = "users/$uid/transactions"
+        emitAll(
+            db.collection("users").document(uid).collection("transactions")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        CloudTransaction::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.dateKey }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun backupTransactionsToCloud(
+        userId: String,
+        transactions: List<TransactionEntity>
+    ): Result<Int> {
+        var docPath = "users/$userId/transactions"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Authenticated user mismatch" }
+            var count = 0
+            for (tx in transactions) {
+                val safeDocId = "tx_${tx.id}_${tx.dateKey}".replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+                val docRef = db.collection("users").document(uid)
+                    .collection("transactions").document(safeDocId)
+                docPath = docRef.path
+                val existingSnap = docRef.get().await()
+                val safeMerchant = tx.merchant.trim().ifBlank { "Transaction" }.take(140)
+                val safeCategory = tx.category.trim().ifBlank { "Other" }.take(50)
+                if (existingSnap.exists()) {
+                    val updatePayload = mapOf(
+                        "merchant" to safeMerchant,
+                        "amount" to tx.amount.coerceAtLeast(0.0),
+                        "category" to safeCategory,
+                        "dateKey" to tx.dateKey.take(20),
+                        "suggestedByAi" to tx.suggestedByAi,
+                        "note" to tx.note.take(300),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    docRef.update(updatePayload).await()
+                } else {
+                    val createPayload = mapOf(
+                        "userId" to uid,
+                        "merchant" to safeMerchant,
+                        "amount" to tx.amount.coerceAtLeast(0.0),
+                        "category" to safeCategory,
+                        "dateKey" to tx.dateKey.take(20),
+                        "suggestedByAi" to tx.suggestedByAi,
+                        "note" to tx.note.take(300),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    docRef.set(createPayload).await()
+                }
+                count++
+            }
+            Result.success(count)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
 }

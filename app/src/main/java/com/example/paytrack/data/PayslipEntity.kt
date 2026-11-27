@@ -30,7 +30,9 @@ data class PayrollConfigEntity(
     val weeklyOffDay: String = "FRIDAY", // FRIDAY, SATURDAY, SUNDAY
     val absentRule: String = "BASIC_CYCLE_DAYS", // BASIC_CYCLE_DAYS, BASIC_30_DAYS, GROSS_CYCLE_DAYS, GROSS_30_DAYS
     val taxPercent: Double = 0.0,
-    val fixedDeduction: Double = 0.0
+    val fixedDeduction: Double = 0.0,
+    val githubRepo: String = com.example.paytrack.BuildConfig.GITHUB_RELEASE_REPO,
+    val autoCheckUpdates: Boolean = true
 ) {
     val fixedGross: Double
         get() = PayrollCalculator.round2(basicSalary + houseRent + medicalAllowance + otherFixedAllowance)
@@ -90,6 +92,18 @@ data class AttendanceDayEntity(
     @PrimaryKey val dateKey: String, // YYYY-MM-DD
     val status: String, // PRESENT, FRIDAY, HOLIDAY, COFF, BASIC_ABSENT, LATE
     val otHours: Double = 0.0,
+    val note: String = ""
+)
+
+@Entity(tableName = "transactions")
+data class TransactionEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val merchant: String,
+    val amount: Double,
+    val category: String,
+    val dateKey: String, // YYYY-MM-DD
+    val suggestedByAi: Boolean = false,
+    val aiConfidence: Double = 0.0,
     val note: String = ""
 )
 
