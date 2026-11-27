@@ -7,8 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g., v1.0.1)"
+        description: "Release tag (no spaces, e.g. v1.0.1 or v1.1.0)"
         required: true
+        default: "v1.0.1"
         type: string
 
 permissions:
@@ -62,7 +63,7 @@ jobs:
             echo "$DEBUG_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 -d > debug.keystore
             echo "Decoded debug.keystore from DEBUG_KEYSTORE_BASE64 secret."
           else
-            echo "::error::Missing signing keystore! Generating a random keystore breaks Google Sign-In (SHA-1 mismatch) and causes 'package conflicts with an existing package' on updates. Add the contents of debug.keystore.base64 as a GitHub Actions secret named DEBUG_KEYSTORE_BASE64."
+            echo "::error::Missing signing keystore! Add your keystore base64 as a GitHub Actions secret named DEBUG_KEYSTORE_BASE64."
             exit 1
           fi
           SHA1=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -m1 "SHA1:" | awk '{print $2}')
@@ -73,22 +74,27 @@ jobs:
         env:
           RAW_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          CLEAN_VER="${RAW_TAG#v}"
-          CLEAN_VER="${CLEAN_VER#V}"
-          IFS='.' read -r MAJOR MINOR PATCH <<< "${CLEAN_VER%%-*}"
-          MAJOR=${MAJOR//[^0-9]/}; MAJOR=${MAJOR:-1}
-          MINOR=${MINOR//[^0-9]/}; MINOR=${MINOR:-0}
-          PATCH=${PATCH//[^0-9]/}; PATCH=${PATCH:-0}
+          SAFE_TAG=$(printf '%s' "$RAW_TAG" | sed -E 's/^[[:space:]]+|[[:space:]]+$//g; s/[[:space:]]+/-/g')
+          VER_MATCH=$(printf '%s' "$RAW_TAG" | grep -oE '[0-9]+(\.[0-9]+){1,2}' | head -n1 || true)
+          CLEAN_VER="${VER_MATCH:-1.0.1}"
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$CLEAN_VER"
+          MAJOR=${MAJOR:-1}
+          MINOR=${MINOR:-0}
+          PATCH=${PATCH:-0}
           VERSION_CODE=$((MAJOR * 10000 + MINOR * 100 + PATCH))
+          if [ "$VERSION_CODE" -lt 1 ]; then
+            VERSION_CODE=1
+          fi
+          echo "safe_tag=$SAFE_TAG" >> "$GITHUB_OUTPUT"
           echo "version_name=$CLEAN_VER" >> "$GITHUB_OUTPUT"
           echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
-          echo "Building PayTrack v$CLEAN_VER (versionCode=$VERSION_CODE)"
+          echo "Building PayTrack tag=$SAFE_TAG versionName=$CLEAN_VER versionCode=$VERSION_CODE"
 
       - name: Build PayTrack APK
-        run: >
-          gradle :app:assembleDebug
-          -PappVersionName=${{ steps.version.outputs.version_name }}
-          -PappVersionCode=${{ steps.version.outputs.version_code }}
+        run: |
+          gradle :app:assembleDebug \
+            "-PappVersionName=${{ steps.version.outputs.version_name }}" \
+            "-PappVersionCode=${{ steps.version.outputs.version_code }}"
 
       - name: Verify APK size
         run: |
@@ -102,8 +108,8 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ inputs.tag || github.ref_name }}
-          name: PayTrack ${{ inputs.tag || github.ref_name }}
+          tag_name: ${{ steps.version.outputs.safe_tag }}
+          name: PayTrack ${{ steps.version.outputs.safe_tag }}
           generate_release_notes: true
           files: |
             PayTrack.apk
