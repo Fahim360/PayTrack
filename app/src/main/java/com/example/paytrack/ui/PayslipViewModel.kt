@@ -248,12 +248,14 @@ class PayslipViewModel(
             result.fold(
                 onSuccess = { apkFile ->
                     val canInstall = GitHubUpdateManager.canInstallPackages(context)
+                    val signaturesMatch = GitHubUpdateManager.doApkSignaturesMatchInstalledApp(context, apkFile)
                     _updateState.value = AppUpdateState.ReadyToInstall(
                         release = release,
                         apkFile = apkFile,
-                        needsUnknownSourcesPermission = !canInstall
+                        needsUnknownSourcesPermission = !canInstall,
+                        signatureMismatch = !signaturesMatch
                     )
-                    if (canInstall) {
+                    if (canInstall && signaturesMatch) {
                         val launchRes = GitHubUpdateManager.launchApkInstaller(context, apkFile)
                         if (launchRes.isFailure) {
                             _updateState.value = AppUpdateState.Error(

@@ -208,7 +208,7 @@ fun UpdateAvailableDialog(
                 onDismissRequest = onDismiss,
                 icon = {
                     Icon(
-                        imageVector = if (updateState.needsUnknownSourcesPermission) {
+                        imageVector = if (updateState.needsUnknownSourcesPermission || updateState.signatureMismatch) {
                             Icons.Default.Security
                         } else {
                             Icons.Default.InstallMobile
@@ -220,10 +220,10 @@ fun UpdateAvailableDialog(
                 },
                 title = {
                     Text(
-                        text = if (updateState.needsUnknownSourcesPermission) {
-                            "Allow App Installs"
-                        } else {
-                            "Ready to Install ${updateState.release.tagName}"
+                        text = when {
+                            updateState.signatureMismatch -> "Switch to Official GitHub Build"
+                            updateState.needsUnknownSourcesPermission -> "Allow App Installs"
+                            else -> "Ready to Install ${updateState.release.tagName}"
                         },
                         fontWeight = FontWeight.Bold
                     )
@@ -231,37 +231,49 @@ fun UpdateAvailableDialog(
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
-                            text = if (updateState.needsUnknownSourcesPermission) {
-                                "Download finished! Android requires you to allow PayTrack to install updates from GitHub. Tap below to enable 'Allow from this source' in Settings, then return and tap Install."
-                            } else {
-                                "PayTrack ${updateState.release.tagName} has been downloaded and is ready to install."
+                            text = when {
+                                updateState.signatureMismatch ->
+                                    "This currently installed preview/test build uses a different signing key than the GitHub Release (${updateState.release.tagName}). Android blocks overwriting across different keys. Back up your data in the Cloud tab, uninstall this preview build once, and install ${updateState.release.tagName} from GitHub—all future GitHub updates will install automatically."
+                                updateState.needsUnknownSourcesPermission ->
+                                    "Download finished! Android requires you to allow PayTrack to install updates from GitHub. Tap below to enable 'Allow from this source' in Settings, then return and tap Install."
+                                else ->
+                                    "PayTrack ${updateState.release.tagName} has been downloaded and is ready to install."
                             },
                             style = MaterialTheme.typography.bodyMedium
                         )
-                        Text(
-                            text = "Tip: If Android reports a package conflict from an older unsigned test build, back up to Cloud, uninstall once, and install this release.",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        if (updateState.signatureMismatch) {
+                            OpenGitHubReleaseButton(
+                                htmlUrl = updateState.release.htmlUrl,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                     }
                 },
                 confirmButton = {
-                    Button(
-                        onClick = onInstallDownloadedApk,
-                        modifier = Modifier.testTag("update_install_now_button")
-                    ) {
-                        Text(
-                            if (updateState.needsUnknownSourcesPermission) {
-                                "Open Install Permission"
-                            } else {
-                                "Install Now"
-                            }
-                        )
+                    if (updateState.signatureMismatch) {
+                        TextButton(onClick = onDismiss) {
+                            Text("Got It")
+                        }
+                    } else {
+                        Button(
+                            onClick = onInstallDownloadedApk,
+                            modifier = Modifier.testTag("update_install_now_button")
+                        ) {
+                            Text(
+                                if (updateState.needsUnknownSourcesPermission) {
+                                    "Open Install Permission"
+                                } else {
+                                    "Install Now"
+                                }
+                            )
+                        }
                     }
                 },
                 dismissButton = {
-                    TextButton(onClick = onDismiss) {
-                        Text("Close")
+                    if (!updateState.signatureMismatch) {
+                        TextButton(onClick = onDismiss) {
+                            Text("Close")
+                        }
                     }
                 }
             )

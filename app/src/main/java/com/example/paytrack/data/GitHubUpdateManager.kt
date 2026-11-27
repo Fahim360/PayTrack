@@ -2,6 +2,8 @@ package com.example.paytrack.data
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -19,6 +21,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 
 data class GitHubReleaseInfo(
     val tagName: String,
@@ -44,7 +47,8 @@ sealed interface AppUpdateState {
     data class ReadyToInstall(
         val release: GitHubReleaseInfo,
         val apkFile: File,
-        val needsUnknownSourcesPermission: Boolean
+        val needsUnknownSourcesPermission: Boolean,
+        val signatureMismatch: Boolean = false
     ) : AppUpdateState
     data class Error(val message: String) : AppUpdateState
 }
@@ -91,9 +95,8 @@ object GitHubUpdateManager {
     }
 
     private fun parseVersionParts(raw: String): List<Int> {
-        val cleaned = raw.trim().removePrefix("v").removePrefix("V")
-        val core = cleaned.substringBefore("-").substringBefore("+")
-        return core.split(".").map { it.filter(Char::isDigit).toIntOrNull() ?: 0 }
+        val match = Regex("""\d+(?:\.\d+)*""").find(raw) ?: return listOf(0)
+        return match.value.split(".").map { it.toIntOrNull() ?: 0 }
     }
 
     suspend fun checkLatestRelease(
@@ -307,6 +310,69 @@ object GitHubUpdateManager {
             }
             context.startActivity(intent)
         }
+    }
+
+    @Suppress("DEPRECATION")
+    fun doApkSignaturesMatchInstalledApp(context: Context, apkFile: File): Boolean {
+        return try {
+            val pm = context.packageManager
+            val installedInfo: PackageInfo? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(
+                    context.packageName,
+                    PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
+                )
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+            } else {
+                pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
+            }
+
+            val archiveInfo: PackageInfo? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(
+                    apkFile.absolutePath,
+                    PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
+                )
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
+            } else {
+                pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNATURES)
+            }
+
+            val installedDigests = extractCertSha256Set(installedInfo)
+            val archiveDigests = extractCertSha256Set(archiveInfo)
+            if (installedDigests.isEmpty() || archiveDigests.isEmpty()) {
+                true
+            } else {
+                installedDigests.any { it in archiveDigests }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to compare APK signing certificates", e)
+            true
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun extractCertSha256Set(info: PackageInfo?): Set<String> {
+        if (info == null) return emptySet()
+        val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val signingInfo = info.signingInfo
+            if (signingInfo != null) {
+                if (signingInfo.hasMultipleSigners()) {
+                    signingInfo.apkContentsSigners
+                } else {
+                    signingInfo.signingCertificateHistory
+                }
+            } else {
+                info.signatures
+            }
+        } else {
+            info.signatures
+        } ?: return emptySet()
+
+        val md = MessageDigest.getInstance("SHA-256")
+        return signatures.map { sig ->
+            md.digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }
+        }.toSet()
     }
 
     fun launchApkInstaller(context: Context, apkFile: File): Result<Unit> {
