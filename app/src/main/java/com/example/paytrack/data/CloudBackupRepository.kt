@@ -32,6 +32,37 @@ class CloudBackupRepository(private val db: FirebaseFirestore) {
             ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
     }
 
+    fun observeCloudConfig(userId: String): Flow<CloudPayrollConfig?> = flow {
+        val uid = requireUserId()
+        check(uid == userId) { "Authenticated user mismatch" }
+        val path = "users/$uid/config/default"
+        emitAll(
+            db.collection("users").document(uid).collection("config").document("default")
+                .snapshots()
+                .map { snapshot ->
+                    if (snapshot.exists()) {
+                        snapshot.toObject(
+                            CloudPayrollConfig::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                    } else {
+                        null
+                    }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(exceptionToLog, OperationType.GET, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
     fun observeCloudPayslips(userId: String): Flow<List<CloudPayslip>> = flow {
         val uid = requireUserId()
         check(uid == userId) { "Authenticated user mismatch" }
@@ -86,6 +117,73 @@ class CloudBackupRepository(private val db: FirebaseFirestore) {
         )
     }
 
+    suspend fun backupConfigToCloud(
+        userId: String,
+        config: PayrollConfigEntity
+    ): Result<Unit> {
+        var docPath = "users/$userId/config/default"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Authenticated user mismatch" }
+            val docRef = db.collection("users").document(uid)
+                .collection("config").document("default")
+            docPath = docRef.path
+
+            val safeWeeklyOff = if (config.weeklyOffDay in setOf("FRIDAY", "SATURDAY", "SUNDAY")) {
+                config.weeklyOffDay
+            } else {
+                "FRIDAY"
+            }
+            val safeAbsentRule = if (config.absentRule in setOf("BASIC_CYCLE_DAYS", "BASIC_30_DAYS", "GROSS_CYCLE_DAYS", "GROSS_30_DAYS")) {
+                config.absentRule
+            } else {
+                "BASIC_CYCLE_DAYS"
+            }
+            val safeCurrency = config.currencySymbol.trim().ifEmpty { "৳" }.take(8)
+            val existingSnap = docRef.get().await()
+
+            val commonFields = mapOf(
+                "companyName" to config.companyName.take(100),
+                "employeeName" to config.employeeName.take(100),
+                "employeeId" to config.employeeId.take(60),
+                "designation" to config.designation.take(100),
+                "currencySymbol" to safeCurrency,
+                "basicSalary" to config.basicSalary.coerceAtLeast(0.0),
+                "houseRent" to config.houseRent.coerceAtLeast(0.0),
+                "medicalAllowance" to config.medicalAllowance.coerceAtLeast(0.0),
+                "otherAllowance" to config.otherFixedAllowance.coerceAtLeast(0.0),
+                "attendanceBonus" to config.attendanceBonus.coerceAtLeast(0.0),
+                "otRate" to config.customOtRate.coerceAtLeast(0.0),
+                "otDivisor" to config.otDivisor.coerceAtLeast(0.0),
+                "transportRate" to config.transportRate.coerceAtLeast(0.0),
+                "foodRate" to config.foodRate.coerceAtLeast(0.0),
+                "allowanceMode" to config.allowanceModePacked,
+                "cycleStartDay" to config.cycleStartDay.coerceIn(1, 28).toLong(),
+                "weeklyOffDay" to safeWeeklyOff,
+                "absentRule" to safeAbsentRule,
+                "taxPercent" to config.taxPercent.coerceIn(0.0, 60.0),
+                "fixedDeduction" to config.fixedDeduction.coerceAtLeast(0.0),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+
+            if (existingSnap.exists()) {
+                docRef.update(commonFields).await()
+            } else {
+                val createPayload = commonFields + mapOf(
+                    "userId" to uid,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+                docRef.set(createPayload).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
     suspend fun backupPayslipsToCloud(
         userId: String,
         payslips: List<PayslipEntity>
@@ -103,7 +201,7 @@ class CloudBackupRepository(private val db: FirebaseFirestore) {
                 val existingSnap = docRef.get().await()
                 if (existingSnap.exists()) {
                     val updatePayload = mapOf(
-                        "slipNumber" to slip.slipNumber.take(60),
+                        "slipNumber" to slip.slipNumber.take(60).ifBlank { "SLIP-${slip.monthOrder}" },
                         "monthOrder" to slip.monthOrder.toLong(),
                         "monthLabel" to slip.monthTitleEn.take(60),
                         "periodStart" to slip.periodStart.take(30),
@@ -116,7 +214,7 @@ class CloudBackupRepository(private val db: FirebaseFirestore) {
                         "cOffDays" to slip.cOffDays.coerceAtLeast(0.0),
                         "otHours" to slip.otHours.coerceAtLeast(0.0),
                         "grossEarnings" to slip.printedGrossEarnings.coerceAtLeast(0.0),
-                        "absentDeduction" to slip.printedAbsentDeduction.coerceAtLeast(0.0),
+                        "absentDeduction" to slip.totalDeductions.coerceAtLeast(0.0),
                         "netPayable" to slip.printedNetPayable.coerceAtLeast(0.0),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -124,7 +222,7 @@ class CloudBackupRepository(private val db: FirebaseFirestore) {
                 } else {
                     val createPayload = mapOf(
                         "userId" to uid,
-                        "slipNumber" to slip.slipNumber.take(60),
+                        "slipNumber" to slip.slipNumber.take(60).ifBlank { "SLIP-${slip.monthOrder}" },
                         "monthOrder" to slip.monthOrder.toLong(),
                         "monthLabel" to slip.monthTitleEn.take(60),
                         "periodStart" to slip.periodStart.take(30),
@@ -137,7 +235,7 @@ class CloudBackupRepository(private val db: FirebaseFirestore) {
                         "cOffDays" to slip.cOffDays.coerceAtLeast(0.0),
                         "otHours" to slip.otHours.coerceAtLeast(0.0),
                         "grossEarnings" to slip.printedGrossEarnings.coerceAtLeast(0.0),
-                        "absentDeduction" to slip.printedAbsentDeduction.coerceAtLeast(0.0),
+                        "absentDeduction" to slip.totalDeductions.coerceAtLeast(0.0),
                         "netPayable" to slip.printedNetPayable.coerceAtLeast(0.0),
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()

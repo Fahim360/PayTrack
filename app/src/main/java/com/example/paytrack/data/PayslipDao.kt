@@ -8,14 +8,26 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface PayslipDao {
+    @Query("SELECT * FROM payroll_config WHERE id = 1 LIMIT 1")
+    fun observePayrollConfig(): Flow<PayrollConfigEntity?>
+
+    @Query("SELECT * FROM payroll_config WHERE id = 1 LIMIT 1")
+    suspend fun getPayrollConfigOnce(): PayrollConfigEntity?
+
+    @Query("SELECT COUNT(*) FROM payroll_config")
+    suspend fun countPayrollConfig(): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPayrollConfig(config: PayrollConfigEntity)
+
     @Query("SELECT * FROM payslips ORDER BY monthOrder DESC")
     fun observeAllPayslips(): Flow<List<PayslipEntity>>
 
     @Query("SELECT * FROM payslips ORDER BY monthOrder DESC")
     suspend fun getAllPayslipsOnce(): List<PayslipEntity>
 
-    @Query("SELECT COUNT(*) FROM payslips")
-    suspend fun countPayslips(): Int
+    @Query("SELECT * FROM payslips WHERE monthOrder = :monthOrder LIMIT 1")
+    suspend fun getPayslipByMonthOrder(monthOrder: Int): PayslipEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPayslip(payslip: PayslipEntity)
@@ -35,12 +47,12 @@ interface PayslipDao {
     @Query("SELECT * FROM attendance_days ORDER BY dateKey ASC")
     suspend fun getAllAttendanceDaysOnce(): List<AttendanceDayEntity>
 
-    @Query("SELECT COUNT(*) FROM attendance_days")
-    suspend fun countAttendanceDays(): Int
-
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAttendanceDay(day: AttendanceDayEntity)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAllAttendanceDays(days: List<AttendanceDayEntity>)
+
+    @Query("DELETE FROM attendance_days")
+    suspend fun clearAllAttendanceDays()
 }

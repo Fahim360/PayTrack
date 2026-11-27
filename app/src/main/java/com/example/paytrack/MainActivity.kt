@@ -67,7 +67,7 @@ fun AppContent() {
                     val databaseId = appContext.getString(R.string.firestore_database_id)
                     val firestore = FirebaseFirestore.getInstance(databaseId)
                     val cloudRepo = CloudBackupRepository(firestore)
-                    PayslipViewModel.Factory(localRepo, cloudRepo, uid)
+                    PayslipViewModel.Factory(localRepo, cloudRepo, uid, user.displayName.orEmpty())
                 }
             )
             PayTrackScreen(

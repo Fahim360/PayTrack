@@ -5,10 +5,17 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.paytrack.data.AttendanceDayEntity
+import com.example.paytrack.data.BangladeshHolidayService
 import com.example.paytrack.data.CloudAttendanceDay
 import com.example.paytrack.data.CloudBackupRepository
+import com.example.paytrack.data.CloudPayrollConfig
 import com.example.paytrack.data.CloudPayslip
+import com.example.paytrack.data.CyclePayrollBreakdown
+import com.example.paytrack.data.GovtHoliday
+import com.example.paytrack.data.PayCycleDateHelper
+import com.example.paytrack.data.PayCycleInfo
 import com.example.paytrack.data.PayrollCalculator
+import com.example.paytrack.data.PayrollConfigEntity
 import com.example.paytrack.data.PayslipEntity
 import com.example.paytrack.data.PayslipRepository
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -21,6 +28,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.util.Calendar
 
 sealed interface UiState<out T> {
     data object Loading : UiState<Nothing>
@@ -31,22 +39,48 @@ sealed interface UiState<out T> {
 class PayslipViewModel(
     private val repository: PayslipRepository,
     private val cloudRepository: CloudBackupRepository,
-    private val currentUserId: String
+    private val currentUserId: String,
+    private val defaultDisplayName: String
 ) : ViewModel() {
+
+    val config: StateFlow<PayrollConfigEntity> = repository.payrollConfig
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = PayrollConfigEntity(employeeName = defaultDisplayName)
+        )
 
     val payslips: StateFlow<List<PayslipEntity>> = repository.allPayslips
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
-            initialValue = PayrollCalculator.initialTexFastenersPayslips()
+            initialValue = emptyList()
         )
 
     val attendanceDays: StateFlow<List<AttendanceDayEntity>> = repository.allAttendanceDays
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
-            initialValue = PayrollCalculator.initialSeptemberAndOctoberAttendance()
+            initialValue = emptyList()
         )
+
+    val cloudConfigState: StateFlow<UiState<CloudPayrollConfig?>> =
+        cloudRepository.observeCloudConfig(currentUserId)
+            .map<CloudPayrollConfig?, UiState<CloudPayrollConfig?>> { UiState.Success(it) }
+            .catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                val rootError = firestoreError ?: error
+                Log.w(TAG, "Error observing cloud config", rootError)
+                emit(UiState.Error(rootError.message ?: "Failed to observe cloud config"))
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000),
+                initialValue = UiState.Loading
+            )
 
     val cloudPayslipsState: StateFlow<UiState<List<CloudPayslip>>> =
         cloudRepository.observeCloudPayslips(currentUserId)
@@ -84,35 +118,246 @@ class PayslipViewModel(
                 initialValue = UiState.Loading
             )
 
+    private val _autoSyncBdHolidays = MutableStateFlow(true)
+    val autoSyncBdHolidays: StateFlow<Boolean> = _autoSyncBdHolidays.asStateFlow()
+
+    private val _bdHolidays = MutableStateFlow<Map<String, GovtHoliday>>(emptyMap())
+    val bdHolidays: StateFlow<Map<String, GovtHoliday>> = _bdHolidays.asStateFlow()
+
+    private val _holidaySyncStatus = MutableStateFlow("Syncing Bangladesh Govt holidays...")
+    val holidaySyncStatus: StateFlow<String> = _holidaySyncStatus.asStateFlow()
+
+    private val syncedYears = mutableSetOf<Int>()
+
     private val _backupStatusMessage = MutableStateFlow<String?>(null)
     val backupStatusMessage: StateFlow<String?> = _backupStatusMessage.asStateFlow()
 
+    private val _snackbarMessage = MutableStateFlow<String?>(null)
+    val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
+
     init {
         viewModelScope.launch {
-            repository.seedIfEmpty()
+            repository.initializeIfFirstLaunch(defaultDisplayName)
+        }
+        val currentYear = Calendar.getInstance().get(Calendar.YEAR)
+        ensureHolidaysSyncedForYear(currentYear, forceRefresh = false)
+        ensureHolidaysSyncedForYear(currentYear + 1, forceRefresh = false)
+    }
+
+    fun clearSnackbar() {
+        _snackbarMessage.value = null
+    }
+
+    fun setAutoSyncBdHolidays(enabled: Boolean) {
+        _autoSyncBdHolidays.value = enabled
+        if (enabled) {
+            val currentYear = Calendar.getInstance().get(Calendar.YEAR)
+            ensureHolidaysSyncedForYear(currentYear, forceRefresh = true)
+        } else {
+            _holidaySyncStatus.value = "BD Govt holiday auto-sync paused"
+        }
+    }
+
+    fun ensureHolidaysSyncedForYear(year: Int, forceRefresh: Boolean = false) {
+        if (!_autoSyncBdHolidays.value && !forceRefresh) return
+        if (!forceRefresh && year in syncedYears) return
+
+        viewModelScope.launch {
+            if (forceRefresh) {
+                _holidaySyncStatus.value = "Syncing $year Bangladesh Govt holidays..."
+            }
+            val result = BangladeshHolidayService.syncHolidaysForYear(year)
+            syncedYears.add(year)
+            val updated = _bdHolidays.value.toMutableMap()
+            updated.putAll(result.holidays)
+            _bdHolidays.value = updated
+            val sourceLabel = if (result.syncedFromNetwork) "Live API + Gazette" else "Official BD Gazette"
+            _holidaySyncStatus.value = "Synced ${result.holidays.size} BD Govt holidays for $year ($sourceLabel)"
+        }
+    }
+
+    fun saveConfig(updatedConfig: PayrollConfigEntity) {
+        viewModelScope.launch {
+            repository.savePayrollConfig(updatedConfig)
+            _snackbarMessage.value = "Payroll configuration saved"
+            // Best-effort silent cloud backup of config
+            cloudRepository.backupConfigToCloud(currentUserId, updatedConfig)
+        }
+    }
+
+    fun applyPreset(preset: PayrollConfigEntity) {
+        viewModelScope.launch {
+            val current = repository.getPayrollConfigOnce()
+            val merged = preset.copy(
+                id = 1,
+                employeeName = current.employeeName.ifBlank { defaultDisplayName },
+                employeeId = current.employeeId
+            )
+            repository.savePayrollConfig(merged)
+            _snackbarMessage.value = "Applied '${preset.companyName}' template"
+            cloudRepository.backupConfigToCloud(currentUserId, merged)
         }
     }
 
     fun saveAttendanceDay(day: AttendanceDayEntity) {
         viewModelScope.launch {
             repository.upsertAttendanceDay(day)
+            _snackbarMessage.value = "Updated ${day.dateKey}"
+        }
+    }
+
+    fun saveCycleAsPayslip(
+        cycle: PayCycleInfo,
+        breakdown: CyclePayrollBreakdown,
+        workingDays: Double,
+        absentDays: Double,
+        lateDays: Double,
+        weeklyOffDays: Double,
+        holidayDays: Double,
+        cOffDays: Double,
+        otHours: Double
+    ) {
+        viewModelScope.launch {
+            val activeConfig = repository.getPayrollConfigOnce()
+            val slip = PayslipEntity(
+                slipNumber = "PAY/${cycle.monthOrder}",
+                monthOrder = cycle.monthOrder,
+                monthTitleEn = cycle.monthTitle,
+                periodStart = cycle.periodStart,
+                periodEnd = cycle.periodEnd,
+                cycleCalendarDays = cycle.dates.size,
+                workingDays = workingDays,
+                totalAbsentDays = absentDays,
+                basicAbsentDays = absentDays,
+                lateDays = lateDays,
+                fridayDays = weeklyOffDays,
+                holidayDays = holidayDays,
+                cOffDays = cOffDays,
+                adjustmentDays = 0.0,
+                otHours = otHours,
+                payableDays = workingDays + weeklyOffDays + holidayDays + cOffDays,
+                basicSalary = breakdown.basicSalary,
+                houseRent = breakdown.houseRent,
+                medicalAllowance = breakdown.medicalAllowance,
+                otRate = breakdown.otRate,
+                transportDailyRate = activeConfig.transportRate,
+                foodDailyRate = activeConfig.foodRate,
+                otherAllowance = breakdown.otherFixedAllowance,
+                attendanceBonus = breakdown.attendanceBonusEarned,
+                printedOvertimeAmount = breakdown.otAmount,
+                printedTransportAllowance = breakdown.transportAmount,
+                printedFoodAllowance = breakdown.foodAmount,
+                printedGrossEarnings = breakdown.grossEarnings,
+                printedAbsentDeduction = breakdown.absentDeduction,
+                taxDeduction = breakdown.taxDeduction,
+                fixedDeduction = breakdown.fixedDeduction,
+                printedNetPayable = breakdown.netPayable,
+                absentRule = activeConfig.absentRule,
+                verified = true,
+                note = "Synced from Calendar (${cycle.dates.size}d cycle)"
+            )
+            repository.upsertPayslipForMonth(slip)
+            _snackbarMessage.value = "Saved ${cycle.monthTitle} payslip to Overview"
+        }
+    }
+
+    fun addOrUpdateMonthlyPayslip(
+        year: Int,
+        month1Based: Int,
+        slipNumber: String,
+        workingDays: Double,
+        absentDays: Double,
+        lateDays: Double,
+        weeklyOffDays: Double,
+        holidayDays: Double,
+        cOffDays: Double,
+        otHours: Double,
+        note: String
+    ) {
+        viewModelScope.launch {
+            val activeConfig = repository.getPayrollConfigOnce()
+            val cycle = PayCycleDateHelper.generateCycle(year, month1Based, activeConfig.cycleStartDay)
+            val breakdown = PayrollCalculator.calculateCyclePayroll(
+                config = activeConfig,
+                cycleCalendarDays = cycle.dates.size,
+                workingDays = workingDays,
+                absentDays = absentDays,
+                lateDays = lateDays,
+                otHours = otHours
+            )
+            val slip = PayslipEntity(
+                slipNumber = slipNumber.ifBlank { "PAY/${cycle.monthOrder}" },
+                monthOrder = cycle.monthOrder,
+                monthTitleEn = cycle.monthTitle,
+                periodStart = cycle.periodStart,
+                periodEnd = cycle.periodEnd,
+                cycleCalendarDays = cycle.dates.size,
+                workingDays = workingDays,
+                totalAbsentDays = absentDays,
+                basicAbsentDays = absentDays,
+                lateDays = lateDays,
+                fridayDays = weeklyOffDays,
+                holidayDays = holidayDays,
+                cOffDays = cOffDays,
+                adjustmentDays = 0.0,
+                otHours = otHours,
+                payableDays = workingDays + weeklyOffDays + holidayDays + cOffDays,
+                basicSalary = breakdown.basicSalary,
+                houseRent = breakdown.houseRent,
+                medicalAllowance = breakdown.medicalAllowance,
+                otRate = breakdown.otRate,
+                transportDailyRate = activeConfig.transportRate,
+                foodDailyRate = activeConfig.foodRate,
+                otherAllowance = breakdown.otherFixedAllowance,
+                attendanceBonus = breakdown.attendanceBonusEarned,
+                printedOvertimeAmount = breakdown.otAmount,
+                printedTransportAllowance = breakdown.transportAmount,
+                printedFoodAllowance = breakdown.foodAmount,
+                printedGrossEarnings = breakdown.grossEarnings,
+                printedAbsentDeduction = breakdown.absentDeduction,
+                taxDeduction = breakdown.taxDeduction,
+                fixedDeduction = breakdown.fixedDeduction,
+                printedNetPayable = breakdown.netPayable,
+                absentRule = activeConfig.absentRule,
+                verified = true,
+                note = note.ifBlank { "${cycle.dates.size}-day cycle" }
+            )
+            repository.upsertPayslipForMonth(slip)
+            _snackbarMessage.value = "Saved ${cycle.monthTitle} payslip"
+        }
+    }
+
+    fun deletePayslip(id: Int) {
+        viewModelScope.launch {
+            repository.deletePayslip(id)
+            _snackbarMessage.value = "Payslip removed"
+        }
+    }
+
+    fun clearAllLocalRecords() {
+        viewModelScope.launch {
+            repository.clearAllLocalRecords()
+            _snackbarMessage.value = "Cleared all local payslips & calendar entries"
         }
     }
 
     fun backupToCloud() {
         viewModelScope.launch {
-            _backupStatusMessage.value = "Backing up payslips and calendar to Cloud..."
+            _backupStatusMessage.value = "Backing up config, payslips & calendar to Cloud..."
+            val currentConfig = repository.getPayrollConfigOnce()
             val currentPayslips = repository.getAllPayslipsOnce()
             val currentDays = repository.getAllAttendanceDaysOnce()
 
+            val configResult = cloudRepository.backupConfigToCloud(currentUserId, currentConfig)
             val slipsResult = cloudRepository.backupPayslipsToCloud(currentUserId, currentPayslips)
             val daysResult = cloudRepository.backupAttendanceDaysToCloud(currentUserId, currentDays)
 
-            if (slipsResult.isSuccess && daysResult.isSuccess) {
+            if (configResult.isSuccess && slipsResult.isSuccess && daysResult.isSuccess) {
                 _backupStatusMessage.value =
-                    "Backed up ${slipsResult.getOrDefault(0)} payslips & ${daysResult.getOrDefault(0)} calendar days to Cloud!"
+                    "Backed up profile config, ${slipsResult.getOrDefault(0)} payslips & ${daysResult.getOrDefault(0)} calendar days!"
             } else {
-                val err = slipsResult.exceptionOrNull()?.message
+                val err = configResult.exceptionOrNull()?.message
+                    ?: slipsResult.exceptionOrNull()?.message
                     ?: daysResult.exceptionOrNull()?.message
                     ?: "Backup failed"
                 _backupStatusMessage.value = "Backup error: $err"
@@ -122,107 +367,39 @@ class PayslipViewModel(
 
     fun restoreFromCloud() {
         viewModelScope.launch {
-            val slipsState = cloudPayslipsState.value
-            val daysState = cloudAttendanceState.value
-            val cloudSlips = (slipsState as? UiState.Success)?.data.orEmpty()
-            val cloudDays = (daysState as? UiState.Success)?.data.orEmpty()
+            val cloudCfg = (cloudConfigState.value as? UiState.Success)?.data
+            val cloudSlips = (cloudPayslipsState.value as? UiState.Success)?.data.orEmpty()
+            val cloudDays = (cloudAttendanceState.value as? UiState.Success)?.data.orEmpty()
 
-            if (cloudSlips.isEmpty() && cloudDays.isEmpty()) {
+            if (cloudCfg == null && cloudSlips.isEmpty() && cloudDays.isEmpty()) {
                 _backupStatusMessage.value = "No cloud backup found yet. Tap 'Backup Now' first."
                 return@launch
             }
+            if (cloudCfg != null) {
+                repository.restoreConfigFromCloud(cloudCfg)
+            }
+            val activeConfig = repository.getPayrollConfigOnce()
             if (cloudSlips.isNotEmpty()) {
-                repository.replacePayslipsFromCloud(cloudSlips)
+                repository.replacePayslipsFromCloud(cloudSlips, activeConfig)
             }
             if (cloudDays.isNotEmpty()) {
                 repository.replaceAttendanceFromCloud(cloudDays)
             }
+            val cfgLabel = if (cloudCfg != null) "config, " else ""
             _backupStatusMessage.value =
-                "Restored ${cloudSlips.size} payslips & ${cloudDays.size} calendar days from Cloud!"
-        }
-    }
-
-    fun addCustomPayslip(
-        monthTitleEn: String,
-        monthTitleBn: String,
-        slipNumber: String,
-        periodStart: String,
-        periodEnd: String,
-        cycleCalendarDays: Int,
-        workingDays: Double,
-        basicAbsentDays: Double,
-        fridayDays: Double,
-        holidayDays: Double,
-        cOffDays: Double,
-        otHours: Double,
-        basicSalary: Double,
-        houseRent: Double,
-        medicalAllowance: Double,
-        otRate: Double,
-        transportRate: Double,
-        foodRate: Double
-    ) {
-        viewModelScope.launch {
-            val otAmount = PayrollCalculator.round2(otHours * otRate)
-            val transport = PayrollCalculator.round2(workingDays * transportRate)
-            val food = PayrollCalculator.round2(workingDays * foodRate)
-            val gross = PayrollCalculator.round2(
-                basicSalary + houseRent + medicalAllowance + otAmount + transport + food
-            )
-            val absentDed = PayrollCalculator.calculateAbsentDeduction(
-                basicSalary = basicSalary,
-                cycleCalendarDays = cycleCalendarDays,
-                basicAbsentDays = basicAbsentDays
-            )
-            val net = PayrollCalculator.round2(gross - absentDed)
-            val payableDays = workingDays + fridayDays + holidayDays + cOffDays
-
-            val entity = PayslipEntity(
-                slipNumber = slipNumber.ifBlank { "SLIP/CUSTOM" },
-                monthOrder = 202611,
-                monthTitleBn = monthTitleBn.ifBlank { monthTitleEn },
-                monthTitleEn = monthTitleEn,
-                periodStart = periodStart,
-                periodEnd = periodEnd,
-                cycleCalendarDays = cycleCalendarDays,
-                workingDays = workingDays,
-                totalAbsentDays = basicAbsentDays,
-                basicAbsentDays = basicAbsentDays,
-                lateDays = 0.0,
-                fridayDays = fridayDays,
-                holidayDays = holidayDays,
-                cOffDays = cOffDays,
-                adjustmentDays = cOffDays,
-                otHours = otHours,
-                payableDays = payableDays,
-                basicSalary = basicSalary,
-                houseRent = houseRent,
-                medicalAllowance = medicalAllowance,
-                otRate = otRate,
-                transportDailyRate = transportRate,
-                foodDailyRate = foodRate,
-                otherAllowance = 0.0,
-                printedOvertimeAmount = otAmount,
-                printedTransportAllowance = transport,
-                printedFoodAllowance = food,
-                printedGrossEarnings = gross,
-                printedAbsentDeduction = absentDed,
-                printedNetPayable = net,
-                verified = true,
-                note = "$cycleCalendarDays-day cycle"
-            )
-            repository.insertPayslip(entity)
+                "Restored ${cfgLabel}${cloudSlips.size} payslips & ${cloudDays.size} calendar days from Cloud!"
         }
     }
 
     class Factory(
         private val repository: PayslipRepository,
         private val cloudRepository: CloudBackupRepository,
-        private val currentUserId: String
+        private val currentUserId: String,
+        private val defaultDisplayName: String
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return PayslipViewModel(repository, cloudRepository, currentUserId) as T
+            return PayslipViewModel(repository, cloudRepository, currentUserId, defaultDisplayName) as T
         }
     }
 

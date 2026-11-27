@@ -1,5 +1,6 @@
 package com.example.paytrack.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,18 +19,32 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.BookmarkAdded
+import androidx.compose.material.icons.filled.EventAvailable
+import androidx.compose.material.icons.filled.Today
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,92 +53,144 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.paytrack.data.AttendanceDayEntity
+import com.example.paytrack.data.CyclePayrollBreakdown
+import com.example.paytrack.data.GovtHoliday
+import com.example.paytrack.data.PayCycleDateHelper
+import com.example.paytrack.data.PayCycleInfo
 import com.example.paytrack.data.PayrollCalculator
+import com.example.paytrack.data.PayrollConfigEntity
 import com.example.paytrack.ui.theme.JetBrainsMono
+import java.util.Calendar
 
 @Composable
 fun CalendarTab(
+    config: PayrollConfigEntity,
     attendanceDays: List<AttendanceDayEntity>,
+    bdHolidays: Map<String, GovtHoliday>,
+    autoSyncBdHolidays: Boolean,
+    holidaySyncStatus: String,
+    onEnsureYearHolidaysSynced: (Int) -> Unit,
     onSaveDay: (AttendanceDayEntity) -> Unit,
+    onSaveCycleAsPayslip: (
+        cycle: PayCycleInfo,
+        breakdown: CyclePayrollBreakdown,
+        workingDays: Double,
+        absentDays: Double,
+        lateDays: Double,
+        weeklyOffDays: Double,
+        holidayDays: Double,
+        cOffDays: Double,
+        otHours: Double
+    ) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    // 31 dates of the September 2026 Pay Cycle (2026-08-26 to 2026-09-25)
-    val septemberCycleDates = remember {
-        listOf(
-            "2026-08-26", "2026-08-27", "2026-08-28", "2026-08-29", "2026-08-30", "2026-08-31",
-            "2026-09-01", "2026-09-02", "2026-09-03", "2026-09-04", "2026-09-05", "2026-09-06",
-            "2026-09-07", "2026-09-08", "2026-09-09", "2026-09-10", "2026-09-11", "2026-09-12",
-            "2026-09-13", "2026-09-14", "2026-09-15", "2026-09-16", "2026-09-17", "2026-09-18",
-            "2026-09-19", "2026-09-20", "2026-09-21", "2026-09-22", "2026-09-23", "2026-09-24",
-            "2026-09-25"
-        )
+    val todayKey = remember { PayCycleDateHelper.todayKey() }
+    val initialCyclePair = remember(config.cycleStartDay) {
+        PayCycleDateHelper.currentCycleForToday(config.cycleStartDay)
+    }
+
+    var activeYear by rememberSaveable { mutableIntStateOf(initialCyclePair.first) }
+    var activeMonth by rememberSaveable { mutableIntStateOf(initialCyclePair.second) }
+    var selectedDateKey by rememberSaveable { mutableStateOf(todayKey) }
+
+    // Automatically sync Bangladesh Govt holidays for any year shown in the cycle
+    val cycle = remember(activeYear, activeMonth, config.cycleStartDay) {
+        PayCycleDateHelper.generateCycle(activeYear, activeMonth, config.cycleStartDay)
+    }
+
+    LaunchedEffect(cycle.periodStart, cycle.periodEnd, autoSyncBdHolidays) {
+        if (autoSyncBdHolidays) {
+            val startYear = cycle.periodStart.take(4).toIntOrNull()
+            val endYear = cycle.periodEnd.take(4).toIntOrNull()
+            if (startYear != null) onEnsureYearHolidaysSynced(startYear)
+            if (endYear != null && endYear != startYear) onEnsureYearHolidaysSynced(endYear)
+        }
+    }
+
+    // Keep selected date inside visible cycle when user changes months
+    LaunchedEffect(cycle.monthOrder) {
+        if (selectedDateKey !in cycle.dates) {
+            selectedDateKey = if (todayKey in cycle.dates) todayKey else cycle.dates.first()
+        }
     }
 
     val dayMap = remember(attendanceDays) {
         attendanceDays.associateBy { it.dateKey }
     }
 
-    var selectedDateKey by remember { mutableStateOf("2026-09-14") }
-    val selectedDay = dayMap[selectedDateKey] ?: AttendanceDayEntity(
-        dateKey = selectedDateKey,
-        status = "PRESENT",
-        otHours = 2.0,
-        note = ""
-    )
+    // Resolve effective status for a date: manual user entry > synced BD govt holiday > default weekly off / present
+    fun effectiveEntryFor(dateKey: String): AttendanceDayEntity {
+        dayMap[dateKey]?.let { return it }
+        val govtHoliday = if (autoSyncBdHolidays) bdHolidays[dateKey] else null
+        if (govtHoliday != null) {
+            return AttendanceDayEntity(
+                dateKey = dateKey,
+                status = "HOLIDAY",
+                otHours = 0.0,
+                note = govtHoliday.name
+            )
+        }
+        return AttendanceDayEntity(
+            dateKey = dateKey,
+            status = PayCycleDateHelper.defaultStatusForDate(dateKey, config.weeklyOffDay),
+            otHours = 0.0,
+            note = ""
+        )
+    }
 
-    var editStatus by remember(selectedDateKey, selectedDay.status) {
-        mutableStateOf(selectedDay.status)
+    val selectedEntry = effectiveEntryFor(selectedDateKey)
+    val selectedGovtHoliday = if (autoSyncBdHolidays) bdHolidays[selectedDateKey] else null
+
+    var editStatus by remember(selectedDateKey, selectedEntry.status) {
+        mutableStateOf(selectedEntry.status)
     }
-    var editOtText by remember(selectedDateKey, selectedDay.otHours) {
-        mutableStateOf(selectedDay.otHours.toString())
+    var editOtText by remember(selectedDateKey, selectedEntry.otHours) {
+        mutableStateOf(if (selectedEntry.otHours == 0.0) "0" else selectedEntry.otHours.toString())
     }
-    var editNote by remember(selectedDateKey, selectedDay.note) {
-        mutableStateOf(selectedDay.note)
+    var editNote by remember(selectedDateKey, selectedEntry.note) {
+        mutableStateOf(selectedEntry.note)
     }
 
-    // Live Cycle Summary using the exact payslip formula (Basic 6950 / 31 cycle days * basicAbsentDays)
-    val cycleEntries = septemberCycleDates.map { key ->
-        dayMap[key] ?: AttendanceDayEntity(key, "PRESENT", 0.0)
-    }
-    val cycleCalendarDays = septemberCycleDates.size // 31 days (Aug 26 - Sep 25)
+    // Live Cycle Payroll Computation using active user PayrollConfig
+    val cycleEntries = cycle.dates.map { effectiveEntryFor(it) }
+    val cycleCalendarDays = cycle.dates.size
     val presentCount = cycleEntries.count { it.status == "PRESENT" || it.status == "LATE" }.toDouble()
+    val lateCount = cycleEntries.count { it.status == "LATE" }.toDouble()
     val absentCount = cycleEntries.count { it.status == "BASIC_ABSENT" }.toDouble()
-    val fridayCount = cycleEntries.count { it.status == "FRIDAY" }.toDouble()
+    val weeklyOffCount = cycleEntries.count { it.status == "FRIDAY" }.toDouble()
     val holidayCount = cycleEntries.count { it.status == "HOLIDAY" }.toDouble()
     val cOffCount = cycleEntries.count { it.status == "COFF" }.toDouble()
     val totalOtHours = cycleEntries.sumOf { it.otHours }
-    val payableDays = presentCount + fridayCount + holidayCount + cOffCount
+    val payableDays = presentCount + weeklyOffCount + holidayCount + cOffCount
 
-    val basicSalary = 6950.00
-    val houseRent = 3475.00
-    val medical = 2375.00
-    val otEarnings = PayrollCalculator.round2(totalOtHours * 66.83)
-    val transportAllowance = PayrollCalculator.round2(presentCount * 15.00)
-    val foodAllowance = PayrollCalculator.round2(presentCount * 50.00)
-    val grossEarnings = PayrollCalculator.round2(
-        basicSalary + houseRent + medical + otEarnings + transportAllowance + foodAllowance
-    )
-    val absentDeduction = PayrollCalculator.calculateAbsentDeduction(
-        basicSalary = basicSalary,
+    val breakdown = PayrollCalculator.calculateCyclePayroll(
+        config = config,
         cycleCalendarDays = cycleCalendarDays,
-        basicAbsentDays = absentCount
+        workingDays = presentCount,
+        absentDays = absentCount,
+        lateDays = lateCount,
+        otHours = totalOtHours
     )
-    val netPayable = PayrollCalculator.round2(grossEarnings - absentDeduction)
+    val symbol = config.currencySymbol
+    val isViewingTodayCycle = todayKey in cycle.dates
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .padding(horizontal = 16.dp, vertical = 10.dp)
             .testTag("calendar_tab_container"),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // Calendar Card with Unlimited Month Navigation + Default Today
         Card(
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(20.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
@@ -132,24 +199,112 @@ fun CalendarTab(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    IconButton(
+                        onClick = {
+                            val (y, m) = PayCycleDateHelper.shiftMonth(activeYear, activeMonth, -1)
+                            activeYear = y
+                            activeMonth = m
+                        },
+                        modifier = Modifier.testTag("calendar_prev_month_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                            contentDescription = "Previous Pay Cycle"
+                        )
+                    }
+
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
-                            text = "Pay-Cycle Calendar (26 Aug – 25 Sep 2026)",
+                            text = cycle.monthTitle,
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "31-Day Cycle • Tap any date to log status or OT hours",
-                            style = MaterialTheme.typography.bodyMedium,
+                            text = "${cycle.periodStart} to ${cycle.periodEnd} • ${cycleCalendarDays}d",
+                            fontFamily = JetBrainsMono,
+                            style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    IconButton(
+                        onClick = {
+                            val (y, m) = PayCycleDateHelper.shiftMonth(activeYear, activeMonth, 1)
+                            activeYear = y
+                            activeMonth = m
+                        },
+                        modifier = Modifier.testTag("calendar_next_month_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = "Next Pay Cycle"
                         )
                     }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                // Today quick-jump & BD Govt Holiday status strip
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp, bottom = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (autoSyncBdHolidays) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.EventAvailable,
+                                    contentDescription = "BD Holidays Synced",
+                                    tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "BD Govt Holidays Auto-Synced",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = holidaySyncStatus,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
 
-                // Week header (Aug 26, 2026 is Wednesday)
-                val weekDays = listOf("Wed", "Thu", "Fri", "Sat", "Sun", "Mon", "Tue")
+                    if (!isViewingTodayCycle || selectedDateKey != todayKey) {
+                        TextButton(
+                            onClick = {
+                                val (ty, tm) = PayCycleDateHelper.currentCycleForToday(config.cycleStartDay)
+                                activeYear = ty
+                                activeMonth = tm
+                                selectedDateKey = todayKey
+                            },
+                            modifier = Modifier.testTag("calendar_jump_today_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Today,
+                                contentDescription = "Jump to Today",
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text("Today", modifier = Modifier.padding(start = 4.dp))
+                        }
+                    }
+                }
+
+                // Standard Sun–Sat weekday header aligned with actual dates
+                val weekDays = listOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
@@ -157,7 +312,7 @@ fun CalendarTab(
                     weekDays.forEach { dayName ->
                         Text(
                             text = dayName,
-                            style = MaterialTheme.typography.labelLarge,
+                            style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.weight(1f)
@@ -167,24 +322,30 @@ fun CalendarTab(
 
                 Spacer(modifier = Modifier.height(8.dp))
 
-                // 31-day grid (rows of 7)
-                val rows = septemberCycleDates.chunked(7)
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                // Pad leading empty slots so dates match exact weekdays
+                val leadingBlanks = (cycle.firstDayOfWeek - Calendar.SUNDAY).coerceIn(0, 6)
+                val gridCells: List<String?> = List(leadingBlanks) { null } + cycle.dates
+                val rows = gridCells.chunked(7)
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     rows.forEach { rowDates ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             for (i in 0 until 7) {
                                 val dateKey = rowDates.getOrNull(i)
                                 if (dateKey != null) {
-                                    val entry = dayMap[dateKey]
-                                        ?: AttendanceDayEntity(dateKey, "PRESENT", 0.0)
+                                    val entry = effectiveEntryFor(dateKey)
                                     val isSelected = dateKey == selectedDateKey
+                                    val isToday = dateKey == todayKey
+                                    val isGovtHoliday = autoSyncBdHolidays && bdHolidays.containsKey(dateKey)
                                     CalendarDayCell(
                                         dateKey = dateKey,
                                         entry = entry,
                                         isSelected = isSelected,
+                                        isToday = isToday,
+                                        isGovtHoliday = isGovtHoliday,
                                         onClick = { selectedDateKey = dateKey },
                                         modifier = Modifier.weight(1f)
                                     )
@@ -201,57 +362,125 @@ fun CalendarTab(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    StatusDotLegend(Color(0xFF1E6F5C), "Present (${presentCount.toInt()})")
-                    StatusDotLegend(Color(0xFFB42318), "Absent (${absentCount.toInt()})")
-                    StatusDotLegend(Color(0xFF0F4C5C), "Friday (${fridayCount.toInt()})")
-                    StatusDotLegend(Color(0xFFE36414), "Holiday/C-Off (${(holidayCount + cOffCount).toInt()})")
+                    StatusDotLegend(Color(0xFF0E8A63), "Work (${presentCount.toInt()})")
+                    StatusDotLegend(Color(0xFFDC2626), "Abs (${absentCount.toInt()})")
+                    StatusDotLegend(Color(0xFF0B4657), "Off (${weeklyOffCount.toInt()})")
+                    StatusDotLegend(Color(0xFFD97706), "Hol/CO (${(holidayCount + cOffCount).toInt()})")
                 }
             }
         }
 
-        // Day Editor Card
+        // Day Attendance & OT Editor Card
         Card(
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(20.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(
-                    text = "Edit Day: $selectedDateKey",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
-                val statuses = listOf("PRESENT", "BASIC_ABSENT", "FRIDAY", "HOLIDAY", "COFF", "LATE")
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    statuses.take(3).forEach { st ->
-                        FilterChip(
-                            selected = editStatus == st,
-                            onClick = {
-                                editStatus = st
-                                if (st == "BASIC_ABSENT" || st == "FRIDAY" || st == "HOLIDAY") {
-                                    editOtText = "0.0"
-                                }
-                            },
-                            label = { Text(st.replace("BASIC_", "")) },
-                            modifier = Modifier.weight(1f)
+                    Column {
+                        Text(
+                            text = PayCycleDateHelper.formatShortDisplayDate(selectedDateKey),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (selectedDateKey == todayKey) "Today • Tap status or log OT hours" else "Tap status or log OT hours",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    if (selectedDateKey == todayKey) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = "TODAY",
+                                fontFamily = JetBrainsMono,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
                 }
+
+                if (selectedGovtHoliday != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.75f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.EventAvailable,
+                                contentDescription = "Bangladesh Government Holiday",
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "BD Govt Holiday: ${selectedGovtHoliday.name} (${selectedGovtHoliday.type})",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                    }
+                }
+
+                val statusOptions = listOf(
+                    "PRESENT" to "Present",
+                    "BASIC_ABSENT" to "Absent",
+                    "FRIDAY" to "Off Day",
+                    "HOLIDAY" to "Holiday",
+                    "COFF" to "C-Off",
+                    "LATE" to "Late"
+                )
+                statusOptions.chunked(3).forEach { rowStatuses ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        rowStatuses.forEach { (st, label) ->
+                            FilterChip(
+                                selected = editStatus == st,
+                                onClick = {
+                                    editStatus = st
+                                    if (st == "BASIC_ABSENT" || st == "FRIDAY" || st == "HOLIDAY") {
+                                        editOtText = "0"
+                                    }
+                                },
+                                label = { Text(label, maxLines = 1) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+
+                // Quick OT chips + manual input
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    statuses.drop(3).forEach { st ->
+                    listOf("0", "1", "2", "3", "4").forEach { hr ->
                         FilterChip(
-                            selected = editStatus == st,
-                            onClick = { editStatus = st },
-                            label = { Text(st) },
+                            selected = editOtText == hr || editOtText == "$hr.0",
+                            onClick = { editOtText = hr },
+                            label = { Text("${hr}h", fontFamily = JetBrainsMono) },
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -263,12 +492,14 @@ fun CalendarTab(
                         onValueChange = { editOtText = it },
                         label = { Text("OT Hours") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
                         modifier = Modifier.weight(1f).testTag("calendar_day_ot_input")
                     )
                     OutlinedTextField(
                         value = editNote,
                         onValueChange = { editNote = it },
                         label = { Text("Note") },
+                        singleLine = true,
                         modifier = Modifier.weight(1.5f).testTag("calendar_day_note_input")
                     )
                 }
@@ -280,23 +511,28 @@ fun CalendarTab(
                                 dateKey = selectedDateKey,
                                 status = editStatus,
                                 otHours = editOtText.toDoubleOrNull()?.coerceIn(0.0, 24.0) ?: 0.0,
-                                note = editNote
+                                note = editNote.trim()
                             )
                         )
                     },
-                    modifier = Modifier.fillMaxWidth().testTag("calendar_save_day_button")
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("calendar_save_day_button")
                 ) {
-                    Text("Update Day ($selectedDateKey)")
+                    Text("Save Day Entry")
                 }
             }
         }
 
-        // Live Calendar Cycle Salary Summary Card
+        // Live Cycle Payroll Summary (100% driven by user's PayrollConfig)
         Card(
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(20.dp),
             colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
             ),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
@@ -304,22 +540,102 @@ fun CalendarTab(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
-                    text = "Live Calendar Cycle Payroll Summary ($cycleCalendarDays Days)",
+                    text = "${cycle.monthTitle} Payroll Preview (${cycleCalendarDays}d Cycle)",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
-                CalendarSummaryRow("Working Days / Payable Days", "${presentCount}d / ${payableDays}d")
-                CalendarSummaryRow("Total Overtime (${totalOtHours}h × ৳66.83)", formatBdt(otEarnings))
-                CalendarSummaryRow("Transport (${presentCount.toInt()}d × ৳15)", formatBdt(transportAllowance))
-                CalendarSummaryRow("Food Allowance (${presentCount.toInt()}d × ৳50)", formatBdt(foodAllowance))
-                CalendarSummaryRow("Total Gross Earnings (মোট আয়)", formatBdt(grossEarnings), bold = true)
+                CalendarSummaryRow("Working / Payable Days", "${presentCount.toInt()}d / ${payableDays.toInt()}d")
                 CalendarSummaryRow(
-                    "Absent Deduction (৳6,950 ÷ $cycleCalendarDays × $absentCount)",
-                    "-${formatBdt(absentDeduction)}",
+                    "Fixed Salary (Basic + Allowances)",
+                    PayrollCalculator.formatCurrency(config.fixedGross, symbol)
+                )
+                if (breakdown.attendanceBonusEarned > 0) {
+                    CalendarSummaryRow(
+                        "Attendance Bonus",
+                        PayrollCalculator.formatCurrency(breakdown.attendanceBonusEarned, symbol)
+                    )
+                }
+                CalendarSummaryRow(
+                    "Overtime (${totalOtHours}h × ${PayrollCalculator.formatCurrency(breakdown.otRate, symbol)})",
+                    PayrollCalculator.formatCurrency(breakdown.otAmount, symbol)
+                )
+                if (breakdown.transportAmount > 0) {
+                    CalendarSummaryRow(
+                        "Transport (${if (config.transportMode == "MONTHLY") "Monthly" else "${presentCount.toInt()}d"})",
+                        PayrollCalculator.formatCurrency(breakdown.transportAmount, symbol)
+                    )
+                }
+                if (breakdown.foodAmount > 0) {
+                    CalendarSummaryRow(
+                        "Food / Meal (${if (config.foodMode == "MONTHLY") "Monthly" else "${presentCount.toInt()}d"})",
+                        PayrollCalculator.formatCurrency(breakdown.foodAmount, symbol)
+                    )
+                }
+                CalendarSummaryRow(
+                    "Total Gross Earnings",
+                    PayrollCalculator.formatCurrency(breakdown.grossEarnings, symbol),
                     bold = true
                 )
-                HorizontalDivider()
-                CalendarSummaryRow("Net Payable (মোট প্রদেয়)", formatBdt(netPayable), bold = true)
+                if (breakdown.absentDeduction > 0) {
+                    CalendarSummaryRow(
+                        "Absent (${breakdown.absentFormulaLabel})",
+                        "-${PayrollCalculator.formatCurrency(breakdown.absentDeduction, symbol)}",
+                        isError = true
+                    )
+                }
+                if (breakdown.taxDeduction > 0) {
+                    CalendarSummaryRow(
+                        "Tax / PF (${config.taxPercent}%)",
+                        "-${PayrollCalculator.formatCurrency(breakdown.taxDeduction, symbol)}",
+                        isError = true
+                    )
+                }
+                if (breakdown.fixedDeduction > 0) {
+                    CalendarSummaryRow(
+                        "Fixed Deductions",
+                        "-${PayrollCalculator.formatCurrency(breakdown.fixedDeduction, symbol)}",
+                        isError = true
+                    )
+                }
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                CalendarSummaryRow(
+                    "Estimated Net Payable",
+                    PayrollCalculator.formatCurrency(breakdown.netPayable, symbol),
+                    bold = true
+                )
+
+                Spacer(modifier = Modifier.height(6.dp))
+                FilledTonalButton(
+                    onClick = {
+                        onSaveCycleAsPayslip(
+                            cycle,
+                            breakdown,
+                            presentCount,
+                            absentCount,
+                            lateCount,
+                            weeklyOffCount,
+                            holidayCount,
+                            cOffCount,
+                            totalOtHours
+                        )
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("calendar_save_cycle_payslip_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.BookmarkAdded,
+                        contentDescription = "Save Month to Overview",
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Save ${cycle.monthTitle} to Overview Ledger",
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(start = 8.dp)
+                    )
+                }
             }
         }
 
@@ -332,57 +648,72 @@ private fun CalendarDayCell(
     dateKey: String,
     entry: AttendanceDayEntity,
     isSelected: Boolean,
+    isToday: Boolean,
+    isGovtHoliday: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val dayNumber = dateKey.takeLast(2)
-    val monthNumber = dateKey.substring(5, 7)
-    val label = if (dayNumber == "26" || dayNumber == "01") "$monthNumber/$dayNumber" else dayNumber
+    val dayNumber = dateKey.takeLast(2).toIntOrNull()?.toString() ?: dateKey.takeLast(2)
 
     val bgColor = when (entry.status) {
-        "BASIC_ABSENT" -> Color(0xFFFEE4E2)
-        "FRIDAY" -> Color(0xFFD6EEF4)
-        "HOLIDAY", "COFF" -> Color(0xFFFFE5D4)
-        else -> Color(0xFFD3F3EA)
+        "BASIC_ABSENT" -> Color(0xFFFEE2E2)
+        "FRIDAY" -> Color(0xFFDCEEF5)
+        "HOLIDAY", "COFF" -> Color(0xFFFEF3C7)
+        "LATE" -> Color(0xFFFFEDD5)
+        else -> Color(0xFFD1FAE5)
     }
     val textColor = when (entry.status) {
-        "BASIC_ABSENT" -> Color(0xFFB42318)
-        "FRIDAY" -> Color(0xFF0F4C5C)
-        "HOLIDAY", "COFF" -> Color(0xFF9A3412)
-        else -> Color(0xFF072B22)
+        "BASIC_ABSENT" -> Color(0xFF991B1B)
+        "FRIDAY" -> Color(0xFF0B4657)
+        "HOLIDAY", "COFF" -> Color(0xFF92400E)
+        "LATE" -> Color(0xFF9A3412)
+        else -> Color(0xFF065F46)
+    }
+
+    val borderStroke = when {
+        isSelected -> Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(10.dp))
+        isToday -> Modifier.border(1.5.dp, MaterialTheme.colorScheme.secondary, RoundedCornerShape(10.dp))
+        else -> Modifier
     }
 
     Box(
         modifier = modifier
-            .height(54.dp)
+            .height(52.dp)
             .background(bgColor, RoundedCornerShape(10.dp))
-            .then(
-                if (isSelected) {
-                    Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(10.dp))
-                } else {
-                    Modifier
-                }
-            )
+            .then(borderStroke)
             .clickable { onClick() }
-            .padding(4.dp)
+            .padding(2.dp)
             .testTag("calendar_cell_$dateKey"),
         contentAlignment = Alignment.Center
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                text = label,
-                fontFamily = JetBrainsMono,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Bold,
-                color = textColor
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = dayNumber,
+                    fontFamily = JetBrainsMono,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (isToday || isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                    color = textColor
+                )
+                if (isGovtHoliday) {
+                    Box(
+                        modifier = Modifier
+                            .size(5.dp)
+                            .background(Color(0xFFD97706), CircleShape)
+                    )
+                }
+            }
             Text(
                 text = when (entry.status) {
                     "BASIC_ABSENT" -> "ABS"
-                    "FRIDAY" -> "FRI"
+                    "FRIDAY" -> "OFF"
                     "HOLIDAY" -> "HOL"
                     "COFF" -> "COFF"
-                    else -> "${entry.otHours}h"
+                    "LATE" -> if (entry.otHours > 0) "${trimZero(entry.otHours)}h" else "LATE"
+                    else -> if (entry.otHours > 0) "${trimZero(entry.otHours)}h" else "•"
                 },
                 fontFamily = JetBrainsMono,
                 style = MaterialTheme.typography.labelMedium,
@@ -391,6 +722,8 @@ private fun CalendarDayCell(
         }
     }
 }
+
+private fun trimZero(v: Double): String = if (v % 1.0 == 0.0) v.toInt().toString() else v.toString()
 
 @Composable
 private fun StatusDotLegend(color: Color, text: String) {
@@ -405,28 +738,37 @@ private fun StatusDotLegend(color: Color, text: String) {
         )
         Text(
             text = text,
-            style = MaterialTheme.typography.bodyMedium,
+            style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
 }
 
 @Composable
-private fun CalendarSummaryRow(label: String, value: String, bold: Boolean = false) {
+private fun CalendarSummaryRow(
+    label: String,
+    value: String,
+    bold: Boolean = false,
+    isError: Boolean = false
+) {
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.bodyMedium,
-            fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal
+            fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
+            color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f)
         )
         Text(
             text = value,
             fontFamily = JetBrainsMono,
             style = MaterialTheme.typography.bodyMedium,
-            fontWeight = if (bold) FontWeight.Bold else FontWeight.Medium
+            fontWeight = if (bold || isError) FontWeight.Bold else FontWeight.Medium,
+            color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
         )
     }
 }

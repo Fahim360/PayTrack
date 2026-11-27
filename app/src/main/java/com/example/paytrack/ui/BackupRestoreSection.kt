@@ -1,5 +1,6 @@
 package com.example.paytrack.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -35,15 +36,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import com.example.paytrack.data.CloudAttendanceDay
+import com.example.paytrack.data.CloudPayrollConfig
 import com.example.paytrack.data.CloudPayslip
+import com.example.paytrack.data.PayrollConfigEntity
 import com.example.paytrack.ui.theme.JetBrainsMono
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 
 @Composable
 fun BackupRestoreTab(
+    config: PayrollConfigEntity,
     localPayslipCount: Int,
     localAttendanceCount: Int,
+    cloudConfigState: UiState<CloudPayrollConfig?>,
     cloudPayslipsState: UiState<List<CloudPayslip>>,
     cloudAttendanceState: UiState<List<CloudAttendanceDay>>,
     backupStatusMessage: String?,
@@ -66,7 +71,7 @@ fun BackupRestoreTab(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Card(
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(20.dp),
             colors = CardDefaults.cardColors(
                 containerColor = MaterialTheme.colorScheme.primaryContainer
             ),
@@ -84,15 +89,15 @@ fun BackupRestoreTab(
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = currentUser?.displayName ?: "Signed-In Employee",
+                            text = currentUser?.displayName ?: config.employeeName.ifBlank { "PayTrack Account" },
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onPrimaryContainer
                         )
                         Text(
-                            text = currentUser?.email ?: "UID: ${currentUser?.uid.orEmpty()}",
+                            text = currentUser?.email ?: "Signed in securely",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
                         )
                     }
                 }
@@ -105,6 +110,7 @@ fun BackupRestoreTab(
                             onSignOutComplete = onSignedOut
                         )
                     },
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth().testTag("sign_out_button")
                 ) {
                     Icon(
@@ -112,7 +118,7 @@ fun BackupRestoreTab(
                         contentDescription = "Sign Out"
                     )
                     Text(
-                        text = "Sign Out of Google Account",
+                        text = "Sign Out",
                         modifier = Modifier.padding(start = 8.dp)
                     )
                 }
@@ -120,9 +126,10 @@ fun BackupRestoreTab(
         }
 
         Card(
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(20.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
@@ -130,78 +137,43 @@ fun BackupRestoreTab(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "Cloud Backup & Restore Status",
+                    text = "Private Cloud Backup & Restore",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Back up your 6-month payslips and calendar attendance records to Cloud Firestore, or restore them onto this device at any time.",
+                    text = "Your company profile, salary rules, unlimited monthly payslips, and daily calendar logs are privately isolated to your Google account in Cloud Firestore.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
                 HorizontalDivider()
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("Local Payslips on Device", style = MaterialTheme.typography.bodyMedium)
-                    Text(
-                        text = "$localPayslipCount slips",
-                        fontFamily = JetBrainsMono,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("Local Calendar Days Logged", style = MaterialTheme.typography.bodyMedium)
-                    Text(
-                        text = "$localAttendanceCount days",
-                        fontFamily = JetBrainsMono,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
+                StatusMetricRow("Local Company Profile", config.companyName.ifBlank { "Not configured" })
+                StatusMetricRow("Local Payslips", "$localPayslipCount months")
+                StatusMetricRow("Local Calendar Logs", "$localAttendanceCount days")
 
                 HorizontalDivider()
 
+                val cloudConfigSummary = when (cloudConfigState) {
+                    is UiState.Loading -> "Syncing..."
+                    is UiState.Success -> cloudConfigState.data?.companyName?.ifBlank { "Saved" } ?: "Not backed up"
+                    is UiState.Error -> "Sync error"
+                }
                 val cloudPayslipSummary = when (cloudPayslipsState) {
                     is UiState.Loading -> "Syncing..."
-                    is UiState.Success -> "${cloudPayslipsState.data.size} slips in Cloud"
-                    is UiState.Error -> "Error: ${cloudPayslipsState.message}"
+                    is UiState.Success -> "${cloudPayslipsState.data.size} months"
+                    is UiState.Error -> "Sync error"
                 }
                 val cloudAttendanceSummary = when (cloudAttendanceState) {
                     is UiState.Loading -> "Syncing..."
-                    is UiState.Success -> "${cloudAttendanceState.data.size} days in Cloud"
-                    is UiState.Error -> "Error: ${cloudAttendanceState.message}"
+                    is UiState.Success -> "${cloudAttendanceState.data.size} days"
+                    is UiState.Error -> "Sync error"
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("Cloud Backed-Up Payslips", style = MaterialTheme.typography.bodyMedium)
-                    Text(
-                        text = cloudPayslipSummary,
-                        fontFamily = JetBrainsMono,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("Cloud Backed-Up Calendar Days", style = MaterialTheme.typography.bodyMedium)
-                    Text(
-                        text = cloudAttendanceSummary,
-                        fontFamily = JetBrainsMono,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
+                StatusMetricRow("Cloud Company Config", cloudConfigSummary, accent = true)
+                StatusMetricRow("Cloud Payslips", cloudPayslipSummary, accent = true)
+                StatusMetricRow("Cloud Calendar Logs", cloudAttendanceSummary, accent = true)
 
                 if (!backupStatusMessage.isNullOrBlank()) {
                     Text(
@@ -218,7 +190,11 @@ fun BackupRestoreTab(
                 ) {
                     Button(
                         onClick = onBackupNow,
-                        modifier = Modifier.weight(1f).testTag("backup_to_cloud_button")
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("backup_to_cloud_button")
                     ) {
                         Icon(
                             imageVector = Icons.Default.CloudUpload,
@@ -232,19 +208,41 @@ fun BackupRestoreTab(
 
                     OutlinedButton(
                         onClick = onRestoreNow,
-                        modifier = Modifier.weight(1f).testTag("restore_from_cloud_button")
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("restore_from_cloud_button")
                     ) {
                         Icon(
                             imageVector = Icons.Default.CloudDownload,
                             contentDescription = "Restore"
                         )
                         Text(
-                            text = "Restore Data",
+                            text = "Restore",
                             modifier = Modifier.padding(start = 6.dp)
                         )
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun StatusMetricRow(label: String, value: String, accent: Boolean = false) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyMedium)
+        Text(
+            text = value,
+            fontFamily = JetBrainsMono,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Bold,
+            color = if (accent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+        )
     }
 }

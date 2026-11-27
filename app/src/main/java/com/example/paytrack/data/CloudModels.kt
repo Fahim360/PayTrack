@@ -14,6 +14,35 @@ import org.json.JSONObject
 
 @Keep
 @IgnoreExtraProperties
+data class CloudPayrollConfig(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val companyName: String = "",
+    val employeeName: String = "",
+    val employeeId: String = "",
+    val designation: String = "",
+    val currencySymbol: String = "৳",
+    val basicSalary: Double = 6950.0,
+    val houseRent: Double = 3475.0,
+    val medicalAllowance: Double = 2375.0,
+    val otherAllowance: Double = 0.0,
+    val attendanceBonus: Double = 0.0,
+    val otRate: Double = 66.83,
+    val otDivisor: Double = 104.0,
+    val transportRate: Double = 15.0,
+    val foodRate: Double = 50.0,
+    val allowanceMode: String = "DAILY|DAILY",
+    val cycleStartDay: Long = 26L,
+    val weeklyOffDay: String = "FRIDAY",
+    val absentRule: String = "BASIC_CYCLE_DAYS",
+    val taxPercent: Double = 0.0,
+    val fixedDeduction: Double = 0.0,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
 data class CloudPayslip(
     @DocumentId val id: String = "",
     val userId: String = "",

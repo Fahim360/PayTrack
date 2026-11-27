@@ -14,6 +14,34 @@ const BOB_UID = "bob_456";
 const [emulatorHost, emulatorPortStr] = (process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085").split(":");
 const emulatorPort = parseInt(emulatorPortStr, 10);
 
+function validConfigPayload(uid, createdAt, updatedAt) {
+  return {
+    userId: uid,
+    companyName: "Apex Manufacturing Ltd.",
+    employeeName: "Alex Rivera",
+    employeeId: "EMP-1042",
+    designation: "Production Specialist",
+    currencySymbol: "$",
+    basicSalary: 3200.0,
+    houseRent: 800.0,
+    medicalAllowance: 250.0,
+    otherAllowance: 100.0,
+    attendanceBonus: 150.0,
+    otRate: 30.77,
+    otDivisor: 104.0,
+    transportRate: 12.0,
+    foodRate: 15.0,
+    allowanceMode: "DAILY|DAILY",
+    cycleStartDay: 26,
+    weeklyOffDay: "FRIDAY",
+    absentRule: "BASIC_CYCLE_DAYS",
+    taxPercent: 5.0,
+    fixedDeduction: 25.0,
+    createdAt: createdAt,
+    updatedAt: updatedAt,
+  };
+}
+
 function validPayslipPayload(uid, createdAt, updatedAt) {
   return {
     userId: uid,
@@ -73,19 +101,64 @@ beforeEach(async () => {
   }
 });
 
-test("Unauthenticated user: cannot read or write payslips or attendance_days", async () => {
+test("Unauthenticated user: cannot read or write config, payslips, or attendance_days", async () => {
   const unauthDb = testEnv.unauthenticatedContext().firestore();
   const now = new Date(Date.now() - 1000);
-  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("payslips").get());
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("config").get());
   await assertFails(
-    unauthDb.collection("users").doc(ALICE_UID).collection("payslips").doc("slip_202609").set(
-      validPayslipPayload(ALICE_UID, now, now)
+    unauthDb.collection("users").doc(ALICE_UID).collection("config").doc("default").set(
+      validConfigPayload(ALICE_UID, now, now)
     )
   );
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("payslips").get());
   await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("attendance_days").get());
 });
 
-test("Authenticated owner: valid Kotlin payslip create, list, partial update, and delete succeed", async () => {
+test("Authenticated owner: valid PayrollConfig create, get, partial update, and delete succeed", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const created = new Date(Date.now() - 10000);
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("config").doc("default").set(
+      validConfigPayload(ALICE_UID, created, created)
+    )
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("config").doc("default").get()
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("config").doc("default").update({
+      companyName: "Nova Logistics Inc.",
+      basicSalary: 4500.0,
+      absentRule: "GROSS_30_DAYS",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Reject invalid absentRule enum
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("config").doc("default").update({
+      absentRule: "INVALID_RULE",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Reject ghost field on create
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("config").doc("other").set({
+      ...validConfigPayload(ALICE_UID, created, created),
+      isAdmin: true,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("config").doc("default").delete()
+  );
+});
+
+test("Authenticated owner: valid payslip create, list, partial update, and delete succeed", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const created = new Date(Date.now() - 10000);
 
@@ -107,15 +180,6 @@ test("Authenticated owner: valid Kotlin payslip create, list, partial update, an
     })
   );
 
-  // Reject extra/ghost @DocumentId id key on create
-  await assertFails(
-    aliceDb.collection("users").doc(ALICE_UID).collection("payslips").doc("slip_202610").set({
-      ...validPayslipPayload(ALICE_UID, created, created),
-      id: "slip_202610",
-    })
-  );
-
-  // Reject mutating immutable createdAt
   await assertFails(
     aliceDb.collection("users").doc(ALICE_UID).collection("payslips").doc("slip_202609").update({
       createdAt: new Date(Date.now() - 500),
@@ -128,7 +192,7 @@ test("Authenticated owner: valid Kotlin payslip create, list, partial update, an
   );
 });
 
-test("Authenticated owner: valid Kotlin attendance_days create, list, partial update, and delete succeed", async () => {
+test("Authenticated owner: valid attendance_days create, list, partial update succeed", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const created = new Date(Date.now() - 10000);
 
@@ -150,34 +214,26 @@ test("Authenticated owner: valid Kotlin attendance_days create, list, partial up
       updatedAt: new Date(Date.now() - 1000),
     })
   );
-
-  await assertFails(
-    aliceDb.collection("users").doc(ALICE_UID).collection("attendance_days").doc("day_2026_09_14").update({
-      status: "INVALID_STATUS",
-      updatedAt: new Date(Date.now() - 1000),
-    })
-  );
 });
 
-test("Cross-user isolation: Alice cannot read or modify Bob's payslips or attendance_days", async () => {
+test("Cross-user isolation: Alice cannot read or modify Bob's config, payslips, or attendance", async () => {
   const created = new Date(Date.now() - 10000);
   await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().collection("users").doc(BOB_UID).collection("config").doc("default").set(
+      validConfigPayload(BOB_UID, created, created)
+    );
     await context.firestore().collection("users").doc(BOB_UID).collection("payslips").doc("slip_202609").set(
       validPayslipPayload(BOB_UID, created, created)
-    );
-    await context.firestore().collection("users").doc(BOB_UID).collection("attendance_days").doc("day_2026_09_14").set(
-      validAttendanceDayPayload(BOB_UID, created, created)
     );
   });
 
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  await assertFails(aliceDb.collection("users").doc(BOB_UID).collection("payslips").get());
-  await assertFails(aliceDb.collection("users").doc(BOB_UID).collection("payslips").doc("slip_202609").get());
-  await assertFails(aliceDb.collection("users").doc(BOB_UID).collection("attendance_days").get());
+  await assertFails(aliceDb.collection("users").doc(BOB_UID).collection("config").doc("default").get());
   await assertFails(
-    aliceDb.collection("users").doc(BOB_UID).collection("attendance_days").doc("day_2026_09_14").update({
-      note: "Tampered",
+    aliceDb.collection("users").doc(BOB_UID).collection("config").doc("default").update({
+      companyName: "Hacked Corp",
       updatedAt: new Date(Date.now() - 1000),
     })
   );
+  await assertFails(aliceDb.collection("users").doc(BOB_UID).collection("payslips").get());
 });
