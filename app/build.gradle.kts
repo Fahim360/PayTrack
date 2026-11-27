@@ -15,8 +15,7 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "1.0.0"
-        // Set your GitHub "owner/repo" (e.g. "username/PayTrack") before releasing on GitHub
-        buildConfigField("String", "GITHUB_RELEASE_REPO", "\"\"")
+        buildConfigField("String", "fahim360/paytrack", "\"\"")
     }
 
     signingConfigs {
