@@ -238,6 +238,11 @@ fun UpdateAvailableDialog(
                             },
                             style = MaterialTheme.typography.bodyMedium
                         )
+                        Text(
+                            text = "Tip: If Android reports a package conflict from an older unsigned test build, back up to Cloud, uninstall once, and install this release.",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 },
                 confirmButton = {
