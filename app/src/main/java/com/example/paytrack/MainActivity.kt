@@ -16,8 +16,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.paytrack.data.AppDatabase
 import com.example.paytrack.data.CloudBackupRepository
 import com.example.paytrack.data.PayslipRepository
-import com.example.paytrack.data.TransactionCategorizer
-import com.example.paytrack.data.configureAppCheck
 import com.example.paytrack.ui.AuthScreen
 import com.example.paytrack.ui.PayTrackScreen
 import com.example.paytrack.ui.PayslipViewModel
@@ -30,10 +28,6 @@ import com.google.firebase.firestore.FirebaseFirestore
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        // Configure Firebase App Check with launch intent BEFORE any UI, ViewModels, or Firebase calls
-        configureAppCheck(this, intent)
-
         enableEdgeToEdge()
 
         setContent {
@@ -73,11 +67,9 @@ fun AppContent() {
                     val databaseId = appContext.getString(R.string.firestore_database_id)
                     val firestore = FirebaseFirestore.getInstance(databaseId)
                     val cloudRepo = CloudBackupRepository(firestore)
-                    val categorizer = TransactionCategorizer()
                     PayslipViewModel.Factory(
                         repository = localRepo,
                         cloudRepository = cloudRepo,
-                        categorizer = categorizer,
                         currentUserId = uid,
                         defaultDisplayName = user.displayName.orEmpty()
                     )

@@ -9,12 +9,10 @@ import com.example.paytrack.BuildConfig
 import com.example.paytrack.data.AppUpdateState
 import com.example.paytrack.data.AttendanceDayEntity
 import com.example.paytrack.data.BangladeshHolidayService
-import com.example.paytrack.data.CategorySuggestion
 import com.example.paytrack.data.CloudAttendanceDay
 import com.example.paytrack.data.CloudBackupRepository
 import com.example.paytrack.data.CloudPayrollConfig
 import com.example.paytrack.data.CloudPayslip
-import com.example.paytrack.data.CloudTransaction
 import com.example.paytrack.data.CyclePayrollBreakdown
 import com.example.paytrack.data.GitHubReleaseInfo
 import com.example.paytrack.data.GitHubUpdateManager
@@ -25,8 +23,6 @@ import com.example.paytrack.data.PayrollCalculator
 import com.example.paytrack.data.PayrollConfigEntity
 import com.example.paytrack.data.PayslipEntity
 import com.example.paytrack.data.PayslipRepository
-import com.example.paytrack.data.TransactionCategorizer
-import com.example.paytrack.data.TransactionEntity
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -49,7 +45,6 @@ sealed interface UiState<out T> {
 class PayslipViewModel(
     private val repository: PayslipRepository,
     private val cloudRepository: CloudBackupRepository,
-    private val categorizer: TransactionCategorizer,
     private val currentUserId: String,
     private val defaultDisplayName: String
 ) : ViewModel() {
@@ -69,13 +64,6 @@ class PayslipViewModel(
         )
 
     val attendanceDays: StateFlow<List<AttendanceDayEntity>> = repository.allAttendanceDays
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = emptyList()
-        )
-
-    val transactions: StateFlow<List<TransactionEntity>> = repository.allTransactions
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
@@ -136,32 +124,6 @@ class PayslipViewModel(
                 initialValue = UiState.Loading
             )
 
-    val cloudTransactionsState: StateFlow<UiState<List<CloudTransaction>>> =
-        cloudRepository.observeCloudTransactions(currentUserId)
-            .map<List<CloudTransaction>, UiState<List<CloudTransaction>>> { UiState.Success(it) }
-            .catch { error ->
-                val firestoreError = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
-                    .firstOrNull()
-                if (firestoreError == null && error is CancellationException) throw error
-                val rootError = firestoreError ?: error
-                Log.w(TAG, "Error observing cloud transactions", rootError)
-                emit(UiState.Error(rootError.message ?: "Failed to observe cloud transactions"))
-            }
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(5000),
-                initialValue = UiState.Loading
-            )
-
-    private val _categorySuggestionState = MutableStateFlow<UiState<CategorySuggestion>?>(null)
-    val categorySuggestionState: StateFlow<UiState<CategorySuggestion>?> = _categorySuggestionState.asStateFlow()
-
-    private val _reclassifyingTxId = MutableStateFlow<Int?>(null)
-    val reclassifyingTxId: StateFlow<Int?> = _reclassifyingTxId.asStateFlow()
-
-    private var suggestionJob: Job? = null
-
     private val _updateState = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
     val updateState: StateFlow<AppUpdateState> = _updateState.asStateFlow()
 
@@ -201,132 +163,13 @@ class PayslipViewModel(
         _snackbarMessage.value = null
     }
 
-    // --- Automated AI Transaction Categorization (Firebase AI Logic) ---
-
-    fun suggestCategoryForMerchant(merchant: String, amount: Double? = null) {
-        val cleaned = merchant.trim()
-        if (cleaned.length < 2) {
-            _categorySuggestionState.value = null
-            return
-        }
-        suggestionJob?.cancel()
-        suggestionJob = viewModelScope.launch {
-            _categorySuggestionState.value = UiState.Loading
-            val symbol = config.value.currencySymbol
-            val result = categorizer.suggestCategory(
-                merchantDescription = cleaned,
-                amount = amount,
-                currencySymbol = symbol
-            )
-            result.fold(
-                onSuccess = { suggestion ->
-                    _categorySuggestionState.value = UiState.Success(suggestion)
-                },
-                onFailure = { err ->
-                    _categorySuggestionState.value = UiState.Error(
-                        err.message ?: "Unable to suggest a category right now."
-                    )
-                }
-            )
-        }
-    }
-
-    fun clearCategorySuggestion() {
-        suggestionJob?.cancel()
-        _categorySuggestionState.value = null
-    }
-
-    fun addTransaction(
-        merchant: String,
-        amount: Double,
-        category: String,
-        dateKey: String,
-        suggestedByAi: Boolean,
-        aiConfidence: Double,
-        note: String
-    ) {
-        val cleanMerchant = merchant.trim()
-        if (cleanMerchant.isEmpty() || amount <= 0.0) return
-        viewModelScope.launch {
-            repository.insertTransaction(
-                TransactionEntity(
-                    merchant = cleanMerchant,
-                    amount = PayrollCalculator.round2(amount),
-                    category = category.ifBlank { "Other" },
-                    dateKey = dateKey.ifBlank { PayCycleDateHelper.todayKey() },
-                    suggestedByAi = suggestedByAi,
-                    aiConfidence = aiConfidence.coerceIn(0.0, 1.0),
-                    note = note.trim()
-                )
-            )
-            _snackbarMessage.value = "Saved '$cleanMerchant' under $category"
-        }
-    }
-
-    fun updateTransactionCategory(
-        tx: TransactionEntity,
-        newCategory: String,
-        suggestedByAi: Boolean = false,
-        confidence: Double = 0.0
-    ) {
-        viewModelScope.launch {
-            repository.insertTransaction(
-                tx.copy(
-                    category = newCategory,
-                    suggestedByAi = suggestedByAi,
-                    aiConfidence = confidence.coerceIn(0.0, 1.0)
-                )
-            )
-            _snackbarMessage.value = "Updated '${tx.merchant}' to $newCategory"
-        }
-    }
-
-    fun autoCategorizeTransaction(tx: TransactionEntity) {
-        if (_reclassifyingTxId.value != null) return
-        viewModelScope.launch {
-            _reclassifyingTxId.value = tx.id
-            val result = categorizer.suggestCategory(
-                merchantDescription = tx.merchant,
-                amount = tx.amount,
-                currencySymbol = config.value.currencySymbol
-            )
-            _reclassifyingTxId.value = null
-            result.fold(
-                onSuccess = { suggestion ->
-                    repository.insertTransaction(
-                        tx.copy(
-                            category = suggestion.primaryCategory,
-                            suggestedByAi = true,
-                            aiConfidence = suggestion.confidence
-                        )
-                    )
-                    val pct = (suggestion.confidence * 100).toInt()
-                    _snackbarMessage.value =
-                        "AI labeled '${tx.merchant}' as ${suggestion.primaryCategory} ($pct%)"
-                },
-                onFailure = { err ->
-                    _snackbarMessage.value = "AI categorize failed: ${err.message ?: "Check connection"}"
-                }
-            )
-        }
-    }
-
-    fun deleteTransaction(id: Int) {
-        viewModelScope.launch {
-            repository.deleteTransaction(id)
-            _snackbarMessage.value = "Transaction deleted"
-        }
-    }
-
     // --- GitHub Release Auto-Updater ---
 
     fun checkForGitHubUpdate(
         context: Context,
-        userInitiated: Boolean,
-        overrideRepo: String? = null
+        userInitiated: Boolean
     ) {
-        val rawRepo = (overrideRepo ?: config.value.githubRepo).ifBlank { BuildConfig.GITHUB_RELEASE_REPO }
-        val repoSlug = GitHubUpdateManager.normalizeRepoSlug(rawRepo)
+        val repoSlug = GitHubUpdateManager.normalizeRepoSlug(BuildConfig.GITHUB_RELEASE_REPO)
 
         if (!userInitiated) {
             if (!config.value.autoCheckUpdates) return
@@ -335,12 +178,6 @@ class PayslipViewModel(
             if (lastAutoCheckedRepo == repoSlug) return
             lastAutoCheckedRepo = repoSlug
         } else {
-            if (!GitHubUpdateManager.isValidRepoSlug(repoSlug)) {
-                val msg = "Enter a valid GitHub repo (owner/repo) in Config first."
-                _updateState.value = AppUpdateState.Error(msg)
-                _snackbarMessage.value = msg
-                return
-            }
             if (!GitHubUpdateManager.hasInternetConnection(context)) {
                 val msg = "No internet connection. Connect to check GitHub Releases."
                 _updateState.value = AppUpdateState.Error(msg)
@@ -349,7 +186,6 @@ class PayslipViewModel(
             }
         }
 
-        // Don't interrupt an active download
         if (_updateState.value is AppUpdateState.Downloading) return
 
         viewModelScope.launch {
@@ -664,31 +500,28 @@ class PayslipViewModel(
     fun clearAllLocalRecords() {
         viewModelScope.launch {
             repository.clearAllLocalRecords()
-            _snackbarMessage.value = "Cleared local payslips, calendar & transactions"
+            _snackbarMessage.value = "Cleared all local payslips & calendar entries"
         }
     }
 
     fun backupToCloud() {
         viewModelScope.launch {
-            _backupStatusMessage.value = "Backing up config, payslips, calendar & transactions to Cloud..."
+            _backupStatusMessage.value = "Backing up config, payslips & calendar to Cloud..."
             val currentConfig = repository.getPayrollConfigOnce()
             val currentPayslips = repository.getAllPayslipsOnce()
             val currentDays = repository.getAllAttendanceDaysOnce()
-            val currentTxs = repository.getAllTransactionsOnce()
 
             val configResult = cloudRepository.backupConfigToCloud(currentUserId, currentConfig)
             val slipsResult = cloudRepository.backupPayslipsToCloud(currentUserId, currentPayslips)
             val daysResult = cloudRepository.backupAttendanceDaysToCloud(currentUserId, currentDays)
-            val txsResult = cloudRepository.backupTransactionsToCloud(currentUserId, currentTxs)
 
-            if (configResult.isSuccess && slipsResult.isSuccess && daysResult.isSuccess && txsResult.isSuccess) {
+            if (configResult.isSuccess && slipsResult.isSuccess && daysResult.isSuccess) {
                 _backupStatusMessage.value =
-                    "Backed up config, ${slipsResult.getOrDefault(0)} payslips, ${daysResult.getOrDefault(0)} calendar days & ${txsResult.getOrDefault(0)} transactions!"
+                    "Backed up profile config, ${slipsResult.getOrDefault(0)} payslips & ${daysResult.getOrDefault(0)} calendar days!"
             } else {
                 val err = configResult.exceptionOrNull()?.message
                     ?: slipsResult.exceptionOrNull()?.message
                     ?: daysResult.exceptionOrNull()?.message
-                    ?: txsResult.exceptionOrNull()?.message
                     ?: "Backup failed"
                 _backupStatusMessage.value = "Backup error: $err"
             }
@@ -700,9 +533,8 @@ class PayslipViewModel(
             val cloudCfg = (cloudConfigState.value as? UiState.Success)?.data
             val cloudSlips = (cloudPayslipsState.value as? UiState.Success)?.data.orEmpty()
             val cloudDays = (cloudAttendanceState.value as? UiState.Success)?.data.orEmpty()
-            val cloudTxs = (cloudTransactionsState.value as? UiState.Success)?.data.orEmpty()
 
-            if (cloudCfg == null && cloudSlips.isEmpty() && cloudDays.isEmpty() && cloudTxs.isEmpty()) {
+            if (cloudCfg == null && cloudSlips.isEmpty() && cloudDays.isEmpty()) {
                 _backupStatusMessage.value = "No cloud backup found yet. Tap 'Backup Now' first."
                 return@launch
             }
@@ -716,19 +548,15 @@ class PayslipViewModel(
             if (cloudDays.isNotEmpty()) {
                 repository.replaceAttendanceFromCloud(cloudDays)
             }
-            if (cloudTxs.isNotEmpty()) {
-                repository.replaceTransactionsFromCloud(cloudTxs)
-            }
             val cfgLabel = if (cloudCfg != null) "config, " else ""
             _backupStatusMessage.value =
-                "Restored ${cfgLabel}${cloudSlips.size} payslips, ${cloudDays.size} calendar days & ${cloudTxs.size} transactions!"
+                "Restored ${cfgLabel}${cloudSlips.size} payslips & ${cloudDays.size} calendar days from Cloud!"
         }
     }
 
     class Factory(
         private val repository: PayslipRepository,
         private val cloudRepository: CloudBackupRepository,
-        private val categorizer: TransactionCategorizer,
         private val currentUserId: String,
         private val defaultDisplayName: String
     ) : ViewModelProvider.Factory {
@@ -737,7 +565,6 @@ class PayslipViewModel(
             return PayslipViewModel(
                 repository = repository,
                 cloudRepository = cloudRepository,
-                categorizer = categorizer,
                 currentUserId = currentUserId,
                 defaultDisplayName = defaultDisplayName
             ) as T

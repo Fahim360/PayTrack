@@ -32,7 +32,6 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.ReceiptLong
-import androidx.compose.material.icons.filled.ShoppingBag
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -90,9 +89,6 @@ fun PayTrackScreen(
     val config by viewModel.config.collectAsStateWithLifecycle()
     val payslips by viewModel.payslips.collectAsStateWithLifecycle()
     val attendanceDays by viewModel.attendanceDays.collectAsStateWithLifecycle()
-    val transactions by viewModel.transactions.collectAsStateWithLifecycle()
-    val categorySuggestionState by viewModel.categorySuggestionState.collectAsStateWithLifecycle()
-    val reclassifyingTxId by viewModel.reclassifyingTxId.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val showUpdateDialog by viewModel.showUpdateDialog.collectAsStateWithLifecycle()
     val bdHolidays by viewModel.bdHolidays.collectAsStateWithLifecycle()
@@ -101,17 +97,15 @@ fun PayTrackScreen(
     val cloudConfigState by viewModel.cloudConfigState.collectAsStateWithLifecycle()
     val cloudPayslipsState by viewModel.cloudPayslipsState.collectAsStateWithLifecycle()
     val cloudAttendanceState by viewModel.cloudAttendanceState.collectAsStateWithLifecycle()
-    val cloudTransactionsState by viewModel.cloudTransactionsState.collectAsStateWithLifecycle()
     val backupStatusMessage by viewModel.backupStatusMessage.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var showAddPayslipDialog by remember { mutableStateOf(false) }
-    var showAddTransactionDialog by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
-    // Automatically check GitHub Releases whenever user enters the app with internet connection
-    LaunchedEffect(config.githubRepo, config.autoCheckUpdates) {
+    // Automatically check Fahim360/PayTrack GitHub Releases whenever user enters the app with internet connection
+    LaunchedEffect(config.autoCheckUpdates) {
         if (config.autoCheckUpdates) {
             viewModel.checkForGitHubUpdate(context = context, userInitiated = false)
         }
@@ -132,22 +126,14 @@ fun PayTrackScreen(
         contentWindowInsets = WindowInsets.safeDrawing,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         floatingActionButton = {
-            when (selectedTab) {
-                0 -> ExtendedFloatingActionButton(
+            if (selectedTab == 0) {
+                ExtendedFloatingActionButton(
                     onClick = { showAddPayslipDialog = true },
                     icon = { Icon(Icons.Default.Add, contentDescription = "Log Payslip") },
                     text = { Text("Log Payslip") },
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary,
                     modifier = Modifier.testTag("fab_log_payslip")
-                )
-                1 -> ExtendedFloatingActionButton(
-                    onClick = { showAddTransactionDialog = true },
-                    icon = { Icon(Icons.Default.Add, contentDescription = "Add Expense") },
-                    text = { Text("Add Expense") },
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.testTag("fab_add_transaction")
                 )
             }
         },
@@ -173,18 +159,6 @@ fun PayTrackScreen(
                     onClick = { selectedTab = 1 },
                     icon = {
                         Icon(
-                            imageVector = Icons.Default.ShoppingBag,
-                            contentDescription = stringResource(R.string.nav_spending)
-                        )
-                    },
-                    label = { Text(stringResource(R.string.nav_spending)) },
-                    modifier = Modifier.testTag("nav_tab_spending")
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 2,
-                    onClick = { selectedTab = 2 },
-                    icon = {
-                        Icon(
                             imageVector = Icons.Default.CalendarMonth,
                             contentDescription = stringResource(R.string.nav_calendar)
                         )
@@ -193,8 +167,8 @@ fun PayTrackScreen(
                     modifier = Modifier.testTag("nav_tab_calendar")
                 )
                 NavigationBarItem(
-                    selected = selectedTab == 3,
-                    onClick = { selectedTab = 3 },
+                    selected = selectedTab == 2,
+                    onClick = { selectedTab = 2 },
                     icon = {
                         Icon(
                             imageVector = Icons.Default.Tune,
@@ -205,8 +179,8 @@ fun PayTrackScreen(
                     modifier = Modifier.testTag("nav_tab_config")
                 )
                 NavigationBarItem(
-                    selected = selectedTab == 4,
-                    onClick = { selectedTab = 4 },
+                    selected = selectedTab == 3,
+                    onClick = { selectedTab = 3 },
                     icon = {
                         Icon(
                             imageVector = Icons.Default.CloudSync,
@@ -228,7 +202,7 @@ fun PayTrackScreen(
             EmployeeHeaderBanner(
                 config = config,
                 payslips = payslips,
-                onOpenConfig = { selectedTab = 3 }
+                onOpenConfig = { selectedTab = 2 }
             )
 
             when (selectedTab) {
@@ -236,20 +210,10 @@ fun PayTrackScreen(
                     config = config,
                     payslips = payslips,
                     onDeletePayslip = { id -> viewModel.deletePayslip(id) },
-                    onOpenCalendar = { selectedTab = 2 },
+                    onOpenCalendar = { selectedTab = 1 },
                     modifier = Modifier.weight(1f)
                 )
-                1 -> TransactionsTab(
-                    config = config,
-                    transactions = transactions,
-                    reclassifyingTxId = reclassifyingTxId,
-                    onRequestAddTransaction = { showAddTransactionDialog = true },
-                    onAutoCategorizeExisting = { tx -> viewModel.autoCategorizeTransaction(tx) },
-                    onChangeCategory = { tx, newCat -> viewModel.updateTransactionCategory(tx, newCat) },
-                    onDeleteTransaction = { id -> viewModel.deleteTransaction(id) },
-                    modifier = Modifier.weight(1f)
-                )
-                2 -> CalendarTab(
+                1 -> CalendarTab(
                     config = config,
                     attendanceDays = attendanceDays,
                     bdHolidays = bdHolidays,
@@ -272,7 +236,7 @@ fun PayTrackScreen(
                     },
                     modifier = Modifier.weight(1f)
                 )
-                3 -> ConfigTab(
+                2 -> ConfigTab(
                     config = config,
                     autoSyncBdHolidays = autoSyncBdHolidays,
                     holidaySyncStatus = holidaySyncStatus,
@@ -282,11 +246,10 @@ fun PayTrackScreen(
                         val currentYear = Calendar.getInstance().get(Calendar.YEAR)
                         viewModel.ensureHolidaysSyncedForYear(currentYear, forceRefresh = true)
                     },
-                    onCheckForUpdateNow = { repoSlug ->
+                    onCheckForUpdateNow = {
                         viewModel.checkForGitHubUpdate(
                             context = context,
-                            userInitiated = true,
-                            overrideRepo = repoSlug
+                            userInitiated = true
                         )
                     },
                     onOpenUpdateDialog = { viewModel.reopenUpdateDialog() },
@@ -295,15 +258,13 @@ fun PayTrackScreen(
                     onClearAllRecords = { viewModel.clearAllLocalRecords() },
                     modifier = Modifier.weight(1f)
                 )
-                4 -> BackupRestoreTab(
+                3 -> BackupRestoreTab(
                     config = config,
                     localPayslipCount = payslips.size,
                     localAttendanceCount = attendanceDays.size,
-                    localTransactionCount = transactions.size,
                     cloudConfigState = cloudConfigState,
                     cloudPayslipsState = cloudPayslipsState,
                     cloudAttendanceState = cloudAttendanceState,
-                    cloudTransactionsState = cloudTransactionsState,
                     backupStatusMessage = backupStatusMessage,
                     onBackupNow = { viewModel.backupToCloud() },
                     onRestoreNow = { viewModel.restoreFromCloud() },
@@ -333,30 +294,6 @@ fun PayTrackScreen(
                     note = note
                 )
                 showAddPayslipDialog = false
-            }
-        )
-    }
-
-    if (showAddTransactionDialog) {
-        AddTransactionDialog(
-            currencySymbol = config.currencySymbol,
-            suggestionState = categorySuggestionState,
-            onSuggestCategory = { merchant, amount ->
-                viewModel.suggestCategoryForMerchant(merchant, amount)
-            },
-            onClearSuggestion = { viewModel.clearCategorySuggestion() },
-            onDismiss = { showAddTransactionDialog = false },
-            onSave = { merchant, amount, category, dateKey, suggestedByAi, aiConfidence, note ->
-                viewModel.addTransaction(
-                    merchant = merchant,
-                    amount = amount,
-                    category = category,
-                    dateKey = dateKey,
-                    suggestedByAi = suggestedByAi,
-                    aiConfidence = aiConfidence,
-                    note = note
-                )
-                showAddTransactionDialog = false
             }
         )
     }

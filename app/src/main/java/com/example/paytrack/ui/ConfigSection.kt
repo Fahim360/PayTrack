@@ -70,7 +70,7 @@ fun ConfigTab(
     updateState: AppUpdateState,
     onToggleAutoSyncBdHolidays: (Boolean) -> Unit,
     onForceSyncHolidays: () -> Unit,
-    onCheckForUpdateNow: (repoSlug: String) -> Unit,
+    onCheckForUpdateNow: () -> Unit,
     onOpenUpdateDialog: () -> Unit,
     onSaveConfig: (PayrollConfigEntity) -> Unit,
     onApplyPreset: (PayrollConfigEntity) -> Unit,
@@ -103,7 +103,6 @@ fun ConfigTab(
     var absentRule by remember { mutableStateOf(config.absentRule) }
     var taxPercentText by remember { mutableStateOf(formatPlain(config.taxPercent)) }
     var fixedDeductionText by remember { mutableStateOf(formatPlain(config.fixedDeduction)) }
-    var githubRepoText by remember { mutableStateOf(config.githubRepo) }
     var autoCheckUpdates by remember { mutableStateOf(config.autoCheckUpdates) }
 
     var showClearDialog by remember { mutableStateOf(false) }
@@ -132,7 +131,6 @@ fun ConfigTab(
         absentRule = config.absentRule
         taxPercentText = formatPlain(config.taxPercent)
         fixedDeductionText = formatPlain(config.fixedDeduction)
-        githubRepoText = config.githubRepo
         autoCheckUpdates = config.autoCheckUpdates
     }
 
@@ -613,21 +611,10 @@ fun ConfigTab(
 
         // Section 5: GitHub Release Auto-Updater
         ConfigSectionCard(
-            title = "GitHub Release Auto-Updates",
-            subtitle = "Installed version v${BuildConfig.VERSION_NAME}. Automatically prompt users to download & install new GitHub Releases.",
+            title = "App Updates",
+            subtitle = "Version v${BuildConfig.VERSION_NAME} • Official releases from github.com/${BuildConfig.GITHUB_RELEASE_REPO}",
             icon = Icons.Default.SystemUpdate
         ) {
-            OutlinedTextField(
-                value = githubRepoText,
-                onValueChange = { githubRepoText = it },
-                label = { Text("GitHub Repository (owner/repo)") },
-                placeholder = { Text("e.g. yourusername/PayTrack") },
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("config_github_repo_input")
-            )
-
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -640,7 +627,7 @@ fun ConfigTab(
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "Pop up when a newer GitHub release is live",
+                        text = "Notify when a newer PayTrack release is published",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -653,7 +640,7 @@ fun ConfigTab(
             }
 
             val updateStatusText = when (updateState) {
-                is AppUpdateState.Idle -> "Current app version: v${BuildConfig.VERSION_NAME}"
+                is AppUpdateState.Idle -> "Installed: v${BuildConfig.VERSION_NAME}"
                 is AppUpdateState.Checking -> "Checking GitHub Releases..."
                 is AppUpdateState.UpToDate -> "Up to date (v${updateState.currentVersion})"
                 is AppUpdateState.UpdateAvailable -> "New release available: ${updateState.release.tagName}"
@@ -677,7 +664,7 @@ fun ConfigTab(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 OutlinedButton(
-                    onClick = { onCheckForUpdateNow(githubRepoText) },
+                    onClick = onCheckForUpdateNow,
                     enabled = updateState !is AppUpdateState.Checking && updateState !is AppUpdateState.Downloading,
                     modifier = Modifier
                         .weight(1f)
@@ -741,7 +728,7 @@ fun ConfigTab(
                     absentRule = absentRule,
                     taxPercent = taxPercentText.toDoubleOrNull()?.coerceIn(0.0, 60.0) ?: 0.0,
                     fixedDeduction = fixedDeductionText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0,
-                    githubRepo = githubRepoText.trim(),
+                    githubRepo = BuildConfig.GITHUB_RELEASE_REPO,
                     autoCheckUpdates = autoCheckUpdates
                 )
                 onSaveConfig(updated)

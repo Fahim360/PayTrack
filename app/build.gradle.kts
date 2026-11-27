@@ -15,7 +15,7 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "1.0.0"
-        buildConfigField("String", "fahim360/paytrack", "\"\"")
+        buildConfigField("String", "GITHUB_RELEASE_REPO", "\"Fahim360/PayTrack\"")
     }
 
     signingConfigs {
@@ -77,16 +77,16 @@ dependencies {
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.firestore)
     implementation(libs.firebase.auth)
-    implementation(libs.firebase.ai)
-    implementation(libs.firebase.appcheck.recaptcha)
-    implementation(libs.firebase.appcheck.debug)
+    // implementation(libs.firebase.ai)
+    // implementation(libs.firebase.appcheck.recaptcha)
+    // implementation(libs.firebase.appcheck.debug)
     implementation(libs.androidx.credentials)
     implementation(libs.androidx.credentials.play.services)
     implementation(libs.googleid)
     debugImplementation(libs.androidx.ui.tooling)
 }
 
-val exportPayTrackApk by tasks.registering {
+val exportPayTrackApk = tasks.register("exportPayTrackApk") {
     dependsOn("assembleDebug")
     doLast {
         val debugApk = layout.buildDirectory.file("outputs/apk/debug/app-debug.apk").get().asFile
