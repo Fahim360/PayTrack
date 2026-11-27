@@ -81,3 +81,29 @@ dependencies {
     implementation(libs.googleid)
     debugImplementation(libs.androidx.ui.tooling)
 }
+
+val exportPayTrackApk by tasks.registering {
+    dependsOn("assembleDebug")
+    doLast {
+        val debugApk = layout.buildDirectory.file("outputs/apk/debug/app-debug.apk").get().asFile
+        if (!debugApk.exists()) {
+            throw GradleException("Compiled APK not found at: ${debugApk.absolutePath}")
+        }
+        val rootTargetApk = rootProject.file("PayTrack.apk")
+        val outputDirTargetApk = layout.buildDirectory.file("outputs/apk/debug/PayTrack.apk").get().asFile
+        debugApk.copyTo(rootTargetApk, overwrite = true)
+        debugApk.copyTo(outputDirTargetApk, overwrite = true)
+
+        val sizeBytes = rootTargetApk.length()
+        val sizeMb = ((sizeBytes * 100L) / (1024L * 1024L)).toDouble() / 100.0
+        println("Generated PayTrack.apk at ${rootTargetApk.absolutePath} (${sizeBytes} bytes / ${sizeMb} MB)")
+        if (sizeBytes <= 1_048_576L) {
+            throw GradleException("PayTrack.apk size ($sizeBytes bytes) is not greater than 1 MB!")
+        }
+    }
+}
+
+tasks.matching { it.name == "assembleDebug" }.configureEach {
+    finalizedBy(exportPayTrackApk)
+}
+
