@@ -6,6 +6,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,27 +24,32 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -51,6 +57,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -61,16 +68,20 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.paytrack.R
+import com.example.paytrack.data.AttendanceDayEntity
+import com.example.paytrack.data.BiometricAvailability
+import com.example.paytrack.data.GovtHoliday
 import com.example.paytrack.data.PayCycleDateHelper
 import com.example.paytrack.data.PayrollCalculator
 import com.example.paytrack.data.PayrollConfigEntity
@@ -80,10 +91,27 @@ import com.example.paytrack.ui.theme.JetBrainsMono
 import kotlinx.coroutines.delay
 import java.util.Calendar
 
+private data class CurrentMonthSummary(
+    val monthTitle: String,
+    val netPay: Double,
+    val baseSalary: Double,
+    val overtimePay: Double,
+    val otHours: Double,
+    val allowancesAndBonus: Double,
+    val totalDeductions: Double,
+    val workingDays: Double,
+    val isSavedPayslip: Boolean
+)
+
 @Composable
 fun PayTrackScreen(
     viewModel: PayslipViewModel,
     isSignedIn: Boolean,
+    biometricLockEnabled: Boolean,
+    biometricAvailability: BiometricAvailability,
+    onToggleBiometricLock: (Boolean) -> Unit,
+    onOpenBiometricSettings: () -> Unit,
+    onLockNow: () -> Unit,
     onAuthSuccess: () -> Unit,
     onSignedOut: () -> Unit
 ) {
@@ -92,6 +120,7 @@ fun PayTrackScreen(
     val payslips by viewModel.payslips.collectAsStateWithLifecycle()
     val attendanceDays by viewModel.attendanceDays.collectAsStateWithLifecycle()
     val salaryRevisions by viewModel.salaryRevisions.collectAsStateWithLifecycle()
+    val syncUiState by viewModel.syncUiState.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val showUpdateDialog by viewModel.showUpdateDialog.collectAsStateWithLifecycle()
     val bdHolidays by viewModel.bdHolidays.collectAsStateWithLifecycle()
@@ -129,18 +158,6 @@ fun PayTrackScreen(
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-        floatingActionButton = {
-            if (selectedTab == 0) {
-                ExtendedFloatingActionButton(
-                    onClick = { showAddPayslipDialog = true },
-                    icon = { Icon(Icons.Default.Add, contentDescription = "Log Payslip") },
-                    text = { Text("Log Payslip") },
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.testTag("fab_log_payslip")
-                )
-            }
-        },
         bottomBar = {
             NavigationBar(
                 containerColor = MaterialTheme.colorScheme.surface,
@@ -206,15 +223,23 @@ fun PayTrackScreen(
             SimpleTopHeader(
                 selectedTab = selectedTab,
                 companyName = config.companyName,
-                employeeName = config.employeeName
+                syncUiState = syncUiState,
+                biometricLockEnabled = biometricLockEnabled,
+                onTapSyncStatus = { selectedTab = 3 },
+                onLockNow = onLockNow
             )
 
             when (selectedTab) {
-                0 -> DashboardTab(
+                0 -> OverviewHomeTab(
                     config = config,
                     payslips = payslips,
-                    onDeletePayslip = { id -> viewModel.deletePayslip(id) },
+                    attendanceDays = attendanceDays,
+                    salaryRevisions = salaryRevisions,
+                    bdHolidays = bdHolidays,
+                    autoSyncBdHolidays = autoSyncBdHolidays,
                     onOpenCalendar = { selectedTab = 1 },
+                    onOpenLogPayslip = { showAddPayslipDialog = true },
+                    onDeletePayslip = { id -> viewModel.deletePayslip(id) },
                     modifier = Modifier.weight(1f)
                 )
                 1 -> CalendarTab(
@@ -244,6 +269,10 @@ fun PayTrackScreen(
                 2 -> ConfigTab(
                     config = config,
                     salaryRevisions = salaryRevisions,
+                    biometricLockEnabled = biometricLockEnabled,
+                    biometricAvailability = biometricAvailability,
+                    onToggleBiometricLock = onToggleBiometricLock,
+                    onOpenBiometricSettings = onOpenBiometricSettings,
                     autoSyncBdHolidays = autoSyncBdHolidays,
                     holidaySyncStatus = holidaySyncStatus,
                     updateState = updateState,
@@ -283,6 +312,7 @@ fun PayTrackScreen(
                 3 -> BackupRestoreTab(
                     config = config,
                     isSignedIn = isSignedIn,
+                    syncUiState = syncUiState,
                     localPayslipCount = payslips.size,
                     localAttendanceCount = attendanceDays.size,
                     cloudConfigState = cloudConfigState,
@@ -344,21 +374,25 @@ fun PayTrackScreen(
 private fun SimpleTopHeader(
     selectedTab: Int,
     companyName: String,
-    employeeName: String
+    syncUiState: SyncUiState,
+    biometricLockEnabled: Boolean,
+    onTapSyncStatus: () -> Unit,
+    onLockNow: () -> Unit
 ) {
     val title = when (selectedTab) {
         1 -> "Calendar"
         2 -> "Settings"
-        3 -> "Cloud Backup"
+        3 -> "Cloud Sync"
         else -> companyName.ifBlank { "PayTrack" }
     }
-    val subtitle = if (selectedTab == 0) employeeName.takeIf { it.isNotBlank() } else null
 
-    Column(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 18.dp, vertical = 10.dp)
-            .testTag("simple_top_header")
+            .testTag("simple_top_header"),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = title,
@@ -366,84 +400,464 @@ private fun SimpleTopHeader(
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onBackground,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
         )
-        if (!subtitle.isNullOrBlank()) {
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+
+        if (selectedTab == 0) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val (icon, label) = when (syncUiState) {
+                    is SyncUiState.Synced -> Icons.Default.CloudDone to "Synced"
+                    is SyncUiState.Syncing -> Icons.Default.CloudSync to "Syncing"
+                    is SyncUiState.PendingSync -> Icons.Default.CloudSync to "Queued"
+                    is SyncUiState.OfflineCached -> Icons.Default.CloudOff to "Offline"
+                    is SyncUiState.LocalOnly -> Icons.Default.CloudOff to "Offline"
+                }
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier
+                        .clickable { onTapSyncStatus() }
+                        .testTag("top_sync_status_chip")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = label,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                if (biometricLockEnabled) {
+                    IconButton(
+                        onClick = onLockNow,
+                        modifier = Modifier.testTag("top_lock_now_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Lock,
+                            contentDescription = "Lock App Now",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun OverviewHomeTab(
+    config: PayrollConfigEntity,
+    payslips: List<PayslipEntity>,
+    attendanceDays: List<AttendanceDayEntity>,
+    salaryRevisions: List<SalaryRevisionEntity>,
+    bdHolidays: Map<String, GovtHoliday>,
+    autoSyncBdHolidays: Boolean,
+    onOpenCalendar: () -> Unit,
+    onOpenLogPayslip: () -> Unit,
+    onDeletePayslip: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var showBreakdownSheet by rememberSaveable { mutableStateOf(false) }
+
+    // Resolve current month net pay: prefer saved payslip for current month, otherwise live Room estimate
+    val currentMonthSummary = remember(
+        config,
+        payslips,
+        attendanceDays,
+        salaryRevisions,
+        bdHolidays,
+        autoSyncBdHolidays
+    ) {
+        val (curYear, curMonth) = PayCycleDateHelper.currentCycleForToday(config.cycleStartDay)
+        val curCycle = PayCycleDateHelper.generateCycle(curYear, curMonth, config.cycleStartDay)
+        val savedCurrent = payslips.firstOrNull { it.monthOrder == curCycle.monthOrder }
+
+        if (savedCurrent != null) {
+            val fixed = PayrollCalculator.round2(
+                savedCurrent.basicSalary +
+                    savedCurrent.houseRent +
+                    savedCurrent.medicalAllowance +
+                    savedCurrent.otherAllowance
+            )
+            val allowances = PayrollCalculator.round2(
+                savedCurrent.printedTransportAllowance +
+                    savedCurrent.printedFoodAllowance +
+                    savedCurrent.attendanceBonus
+            )
+            CurrentMonthSummary(
+                monthTitle = savedCurrent.monthTitleEn,
+                netPay = savedCurrent.printedNetPayable,
+                baseSalary = fixed,
+                overtimePay = savedCurrent.printedOvertimeAmount,
+                otHours = savedCurrent.otHours,
+                allowancesAndBonus = allowances,
+                totalDeductions = savedCurrent.totalDeductions,
+                workingDays = savedCurrent.workingDays,
+                isSavedPayslip = true
+            )
+        } else {
+            val activeConfig = PayrollCalculator.effectiveConfigForMonth(config, salaryRevisions, curCycle.monthOrder)
+            val dayMap = attendanceDays.associateBy { it.dateKey }
+            val entries = curCycle.dates.map { dateKey ->
+                dayMap[dateKey] ?: run {
+                    val govtHol = if (autoSyncBdHolidays) bdHolidays[dateKey] else null
+                    if (govtHol != null) {
+                        AttendanceDayEntity(dateKey = dateKey, status = "HOLIDAY", otHours = 0.0, note = govtHol.name)
+                    } else {
+                        AttendanceDayEntity(
+                            dateKey = dateKey,
+                            status = PayCycleDateHelper.defaultStatusForDate(dateKey, activeConfig.weeklyOffDay),
+                            otHours = 0.0,
+                            note = ""
+                        )
+                    }
+                }
+            }
+            val presentDays = entries.count { it.status == "PRESENT" || it.status == "LATE" }.toDouble()
+            val lateDays = entries.count { it.status == "LATE" }.toDouble()
+            val absentDays = entries.count { it.status == "BASIC_ABSENT" }.toDouble()
+            val otHours = entries.sumOf { it.otHours }
+
+            val breakdown = PayrollCalculator.calculateCyclePayroll(
+                config = activeConfig,
+                cycleCalendarDays = curCycle.dates.size,
+                workingDays = presentDays,
+                absentDays = absentDays,
+                lateDays = lateDays,
+                otHours = otHours
+            )
+            CurrentMonthSummary(
+                monthTitle = curCycle.monthTitle,
+                netPay = breakdown.netPayable,
+                baseSalary = activeConfig.fixedGross,
+                overtimePay = breakdown.otAmount,
+                otHours = otHours,
+                allowancesAndBonus = PayrollCalculator.round2(
+                    breakdown.transportAmount + breakdown.foodAmount + breakdown.attendanceBonusEarned
+                ),
+                totalDeductions = breakdown.totalDeductions,
+                workingDays = presentDays,
+                isSavedPayslip = false
+            )
+        }
+    }
+
+    val symbol = config.currencySymbol
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 18.dp, vertical = 12.dp)
+            .testTag("overview_home_container"),
+        verticalArrangement = Arrangement.spacedBy(18.dp)
+    ) {
+        Spacer(modifier = Modifier.height(8.dp))
+
+        // Prominent Hero Card: Current Month Net Pay ONLY
+        Card(
+            shape = RoundedCornerShape(28.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
+            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("current_month_net_pay_card")
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.58f),
+                                MaterialTheme.colorScheme.surface
+                            )
+                        )
+                    )
+                    .padding(horizontal = 24.dp, vertical = 28.dp)
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = currentMonthSummary.monthTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Text(
+                        text = "Net Pay",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+
+                    Text(
+                        text = PayrollCalculator.formatCurrency(currentMonthSummary.netPay, symbol),
+                        fontFamily = JetBrainsMono,
+                        style = MaterialTheme.typography.displaySmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("hero_net_pay_amount")
+                    )
+
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                        shape = RoundedCornerShape(20.dp)
+                    ) {
+                        Text(
+                            text = if (currentMonthSummary.isSavedPayslip) "Saved payslip" else "Current estimate",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Button(
+                        onClick = { showBreakdownSheet = true },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("quick_view_breakdown_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ReceiptLong,
+                            contentDescription = "View Breakdown",
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "View Detailed Breakdown",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(start = 8.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Two simple, clear quick-access actions
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            QuickActionCard(
+                title = "Calendar",
+                subtitle = "Log hours & days",
+                icon = Icons.Default.CalendarMonth,
+                onClick = onOpenCalendar,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("quick_action_calendar")
+            )
+            QuickActionCard(
+                title = "Log Payslip",
+                subtitle = "Save a month",
+                icon = Icons.Default.Add,
+                onClick = onOpenLogPayslip,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("quick_action_log_payslip")
+            )
+        }
+
+        if (payslips.isNotEmpty()) {
+            FilledTonalButton(
+                onClick = { showBreakdownSheet = true },
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .testTag("quick_past_months_button")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "History & Monthly Trend (${payslips.size} month${if (payslips.size == 1) "" else "s"})",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                        contentDescription = "Open History",
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+    }
+
+    if (showBreakdownSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showBreakdownSheet = false },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.background
+        ) {
+            DetailedBreakdownSheetContent(
+                currentSummary = currentMonthSummary,
+                payslips = payslips,
+                currencySymbol = symbol,
+                onDeletePayslip = onDeletePayslip
             )
         }
     }
 }
 
 @Composable
-private fun DashboardTab(
-    config: PayrollConfigEntity,
-    payslips: List<PayslipEntity>,
-    onDeletePayslip: (Int) -> Unit,
-    onOpenCalendar: () -> Unit,
+private fun QuickActionCard(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier
+) {
+    Card(
+        onClick = onClick,
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = title,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .padding(10.dp)
+                        .size(20.dp)
+                )
+            }
+            Column {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DetailedBreakdownSheetContent(
+    currentSummary: CurrentMonthSummary,
+    payslips: List<PayslipEntity>,
+    currencySymbol: String,
+    onDeletePayslip: (Int) -> Unit
 ) {
     var expandedSlipOrder by rememberSaveable { mutableIntStateOf(-1) }
     var slipToDelete by remember { mutableStateOf<PayslipEntity?>(null) }
 
     LazyColumn(
-        modifier = modifier
-            .fillMaxSize()
+        modifier = Modifier
+            .fillMaxWidth()
             .padding(horizontal = 16.dp)
-            .testTag("dashboard_lazy_list"),
+            .testTag("detailed_breakdown_sheet_list"),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            SalaryTrendLineChartCard(
-                payslips = payslips,
-                currencySymbol = config.currencySymbol
+            Text(
+                text = "${currentSummary.monthTitle} Breakdown",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
             )
         }
 
-        if (payslips.isEmpty()) {
-            item {
-                Card(
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
-                    modifier = Modifier.fillMaxWidth()
+        item {
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.ReceiptLong,
-                            contentDescription = "No payslips",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(38.dp)
+                    SlipRow(
+                        "Base Salary",
+                        PayrollCalculator.formatCurrency(currentSummary.baseSalary, currencySymbol)
+                    )
+                    if (currentSummary.overtimePay > 0 || currentSummary.otHours > 0) {
+                        SlipRow(
+                            "Overtime (${trimZero(currentSummary.otHours)}h)",
+                            PayrollCalculator.formatCurrency(currentSummary.overtimePay, currencySymbol)
                         )
-                        Text(
-                            text = "No Payslips Yet",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "Tap '+ Log Payslip' below or save any month from Calendar.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center
-                        )
-                        OutlinedButton(onClick = onOpenCalendar) {
-                            Text("Open Calendar")
-                        }
                     }
+                    if (currentSummary.allowancesAndBonus > 0) {
+                        SlipRow(
+                            "Allowances & Bonus",
+                            PayrollCalculator.formatCurrency(currentSummary.allowancesAndBonus, currencySymbol)
+                        )
+                    }
+                    if (currentSummary.totalDeductions > 0) {
+                        SlipRow(
+                            label = "Deductions",
+                            value = "-${PayrollCalculator.formatCurrency(currentSummary.totalDeductions, currencySymbol)}",
+                            muted = true
+                        )
+                    }
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    SlipRow(
+                        label = "Net Pay",
+                        value = PayrollCalculator.formatCurrency(currentSummary.netPay, currencySymbol),
+                        bold = true
+                    )
                 }
             }
-        } else {
+        }
+
+        if (payslips.isNotEmpty()) {
+            item {
+                SalaryTrendLineChartCard(
+                    payslips = payslips,
+                    currencySymbol = currencySymbol
+                )
+            }
+
             item {
                 Row(
                     modifier = Modifier
@@ -453,12 +867,12 @@ private fun DashboardTab(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Monthly Payslips",
+                        text = "Saved Months",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "${payslips.size} month${if (payslips.size == 1) "" else "s"}",
+                        text = "${payslips.size} total",
                         fontFamily = JetBrainsMono,
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -470,7 +884,7 @@ private fun DashboardTab(
                 val isExpanded = expandedSlipOrder == slip.monthOrder
                 PayslipItemCard(
                     slip = slip,
-                    currencySymbol = config.currencySymbol,
+                    currencySymbol = currencySymbol,
                     isExpanded = isExpanded,
                     onToggleExpand = {
                         expandedSlipOrder = if (isExpanded) -1 else slip.monthOrder
@@ -480,14 +894,14 @@ private fun DashboardTab(
             }
         }
 
-        item { Spacer(modifier = Modifier.height(84.dp)) }
+        item { Spacer(modifier = Modifier.height(28.dp)) }
     }
 
     slipToDelete?.let { target ->
         AlertDialog(
             onDismissRequest = { slipToDelete = null },
             title = { Text("Remove ${target.monthTitleEn}?") },
-            text = { Text("Delete this payslip from your device?") },
+            text = { Text("Delete this payslip from your device and cloud sync?") },
             confirmButton = {
                 TextButton(
                     onClick = {

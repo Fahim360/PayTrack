@@ -125,6 +125,19 @@ data class SalaryRevisionEntity(
         get() = PayrollCalculator.round2(basicSalary + houseRent + medicalAllowance + otherFixedAllowance)
 }
 
+@Entity(tableName = "sync_metadata")
+data class SyncMetadataEntity(
+    @PrimaryKey val id: Int = 1,
+    val hasPendingChanges: Boolean = false,
+    val lastSyncedAtMillis: Long = 0L,
+    val lastSyncedUserId: String = ""
+)
+
+@Entity(tableName = "pending_deleted_payslips")
+data class PendingDeletedPayslipEntity(
+    @PrimaryKey val monthOrder: Int
+)
+
 data class CyclePayrollBreakdown(
     val basicSalary: Double,
     val houseRent: Double,

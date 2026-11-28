@@ -15,8 +15,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Button
@@ -26,6 +28,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -48,11 +51,15 @@ import com.example.paytrack.data.PayrollConfigEntity
 import com.example.paytrack.ui.theme.JetBrainsMono
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun BackupRestoreTab(
     config: PayrollConfigEntity,
     isSignedIn: Boolean,
+    syncUiState: SyncUiState,
     localPayslipCount: Int,
     localAttendanceCount: Int,
     cloudConfigState: UiState<CloudPayrollConfig?>,
@@ -95,24 +102,24 @@ fun BackupRestoreTab(
                 ) {
                     Icon(
                         imageVector = Icons.Default.CloudOff,
-                        contentDescription = "Offline Mode",
+                        contentDescription = "Offline Cache Active",
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(38.dp)
                     )
                     Text(
-                        text = "Offline Mode Active",
+                        text = "Saved Locally on Device",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "All your payslips, salary settings, and calendar logs are stored on this phone and work 100% offline. Sign in with Google whenever you're online to back up or restore on another phone.",
+                        text = "Your payslips, salary settings, and calendar are cached locally in Room so the app loads instantly offline. Sign in with Google to enable automatic background cloud sync.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center
                     )
 
                     HorizontalDivider()
-                    StatusMetricRow("Saved on This Phone", "$localPayslipCount months • $localAttendanceCount days")
+                    StatusMetricRow("Cached Locally", "$localPayslipCount months • $localAttendanceCount days")
                     Spacer(modifier = Modifier.height(4.dp))
 
                     GoogleSignInButton(
@@ -184,7 +191,7 @@ fun BackupRestoreTab(
                             contentDescription = "Sign Out"
                         )
                         Text(
-                            text = "Sign Out (Keep Using Offline)",
+                            text = "Sign Out (Keep Local Cache)",
                             modifier = Modifier.padding(start = 8.dp)
                         )
                     }
@@ -202,20 +209,70 @@ fun BackupRestoreTab(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    val (syncIcon, syncLabel) = when (syncUiState) {
+                        is SyncUiState.Syncing -> Icons.Default.CloudSync to "Syncing in background..."
+                        is SyncUiState.OfflineCached -> {
+                            val suffix = if (syncUiState.hasPendingChanges) " • Pending sync" else ""
+                            Icons.Default.CloudOff to "Offline (cached locally$suffix)"
+                        }
+                        is SyncUiState.PendingSync -> Icons.Default.CloudSync to "Changes queued for sync"
+                        is SyncUiState.Synced -> {
+                            val timeLabel = if (syncUiState.lastSyncedAtMillis > 0L) {
+                                " • ${formatSyncTime(syncUiState.lastSyncedAtMillis)}"
+                            } else {
+                                ""
+                            }
+                            Icons.Default.CloudDone to "Auto-synced$timeLabel"
+                        }
+                        is SyncUiState.LocalOnly -> Icons.Default.CloudOff to "Local only"
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Auto-Sync & Backup",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = syncIcon,
+                                contentDescription = "Sync Status",
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = syncLabel,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                    }
+
                     Text(
-                        text = "Cloud Backup & Restore",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "Back up your salary setup, payslips, and calendar privately to your Google account.",
-                        style = MaterialTheme.typography.bodyMedium,
+                        text = "Changes save instantly to this phone and sync automatically to Firestore whenever you are online.",
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
                     HorizontalDivider()
 
-                    StatusMetricRow("On This Phone", "$localPayslipCount months • $localAttendanceCount days")
+                    StatusMetricRow("Local Room Cache", "$localPayslipCount months • $localAttendanceCount days")
 
                     val cloudPayslipSummary = when (cloudPayslipsState) {
                         is UiState.Loading -> "Checking..."
@@ -233,8 +290,8 @@ fun BackupRestoreTab(
                         is UiState.Error -> "Offline"
                     }
 
-                    StatusMetricRow("In Cloud (Config)", cloudConfigSummary, accent = true)
-                    StatusMetricRow("In Cloud (Records)", "$cloudPayslipSummary • $cloudAttendanceSummary", accent = true)
+                    StatusMetricRow("Cloud Config", cloudConfigSummary, accent = true)
+                    StatusMetricRow("Cloud Records", "$cloudPayslipSummary • $cloudAttendanceSummary", accent = true)
 
                     if (!backupStatusMessage.isNullOrBlank()) {
                         Text(
@@ -259,10 +316,10 @@ fun BackupRestoreTab(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.CloudUpload,
-                                contentDescription = "Backup Now"
+                                contentDescription = "Sync Now"
                             )
                             Text(
-                                text = "Backup",
+                                text = "Sync Now",
                                 modifier = Modifier.padding(start = 6.dp)
                             )
                         }
@@ -288,6 +345,14 @@ fun BackupRestoreTab(
                 }
             }
         }
+    }
+}
+
+private fun formatSyncTime(millis: Long): String {
+    return try {
+        SimpleDateFormat("MMM d, h:mm a", Locale.US).format(Date(millis))
+    } catch (_: Exception) {
+        ""
     }
 }
 

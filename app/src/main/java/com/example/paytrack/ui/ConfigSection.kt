@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.TrendingUp
@@ -63,6 +64,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.paytrack.BuildConfig
 import com.example.paytrack.data.AppUpdateState
+import com.example.paytrack.data.BiometricAvailability
 import com.example.paytrack.data.PayCycleDateHelper
 import com.example.paytrack.data.PayrollCalculator
 import com.example.paytrack.data.PayrollConfigEntity
@@ -74,6 +76,10 @@ import java.util.Calendar
 fun ConfigTab(
     config: PayrollConfigEntity,
     salaryRevisions: List<SalaryRevisionEntity>,
+    biometricLockEnabled: Boolean,
+    biometricAvailability: BiometricAvailability,
+    onToggleBiometricLock: (Boolean) -> Unit,
+    onOpenBiometricSettings: () -> Unit,
     autoSyncBdHolidays: Boolean,
     holidaySyncStatus: String,
     updateState: AppUpdateState,
@@ -462,7 +468,82 @@ fun ConfigTab(
             }
         }
 
-        // Card 3: Collapsible "More Settings" (keeps main screen clean & simple)
+        // Card 3: Privacy & Biometric App Lock
+        Card(
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Fingerprint,
+                                contentDescription = "Biometric App Lock",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(8.dp).size(20.dp)
+                            )
+                        }
+                        Column {
+                            Text(
+                                text = "App Lock (Fingerprint / Face)",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = when (biometricAvailability) {
+                                    is BiometricAvailability.Available ->
+                                        if (biometricLockEnabled) "Requires biometric or screen lock to open"
+                                        else "Off — tap to secure app entry"
+                                    is BiometricAvailability.NotEnrolled ->
+                                        "No fingerprint or face enrolled on this device yet"
+                                    is BiometricAvailability.Unavailable ->
+                                        "Biometric hardware not available on this device"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    if (biometricAvailability is BiometricAvailability.Available) {
+                        Switch(
+                            checked = biometricLockEnabled,
+                            onCheckedChange = onToggleBiometricLock,
+                            modifier = Modifier.testTag("config_biometric_lock_switch")
+                        )
+                    }
+                }
+                if (biometricAvailability is BiometricAvailability.NotEnrolled) {
+                    OutlinedButton(
+                        onClick = onOpenBiometricSettings,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("config_enroll_biometrics_button")
+                    ) {
+                        Text("Set Up Fingerprint / Face in Android Settings")
+                    }
+                }
+            }
+        }
+
+        // Card 4: Collapsible "More Settings" (keeps main screen clean & simple)
         Card(
             shape = RoundedCornerShape(20.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),

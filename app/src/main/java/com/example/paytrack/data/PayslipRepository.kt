@@ -11,6 +11,8 @@ class PayslipRepository(private val dao: PayslipDao) {
     val allAttendanceDays: Flow<List<AttendanceDayEntity>> = dao.observeAllAttendanceDays()
     val allTransactions: Flow<List<TransactionEntity>> = dao.observeAllTransactions()
     val allSalaryRevisions: Flow<List<SalaryRevisionEntity>> = dao.observeAllSalaryRevisions()
+    val syncMetadata: Flow<SyncMetadataEntity> = dao.observeSyncMetadata()
+        .map { it ?: SyncMetadataEntity() }
 
     suspend fun initializeIfFirstLaunch(defaultEmployeeName: String) {
         if (dao.countPayrollConfig() == 0) {
@@ -22,14 +24,46 @@ class PayslipRepository(private val dao: PayslipDao) {
                 dao.insertAll(PayrollCalculator.initialStarterPayslips())
             }
         }
+        if (dao.getSyncMetadataOnce() == null) {
+            dao.upsertSyncMetadata(SyncMetadataEntity())
+        }
+    }
+
+    suspend fun getSyncMetadataOnce(): SyncMetadataEntity {
+        return dao.getSyncMetadataOnce() ?: SyncMetadataEntity()
+    }
+
+    suspend fun markPendingSync() {
+        val current = getSyncMetadataOnce()
+        dao.upsertSyncMetadata(current.copy(id = 1, hasPendingChanges = true))
+    }
+
+    suspend fun markSynced(userId: String) {
+        dao.upsertSyncMetadata(
+            SyncMetadataEntity(
+                id = 1,
+                hasPendingChanges = false,
+                lastSyncedAtMillis = System.currentTimeMillis(),
+                lastSyncedUserId = userId
+            )
+        )
+    }
+
+    suspend fun getPendingDeletedMonthOrdersOnce(): List<Int> {
+        return dao.getPendingDeletedPayslipsOnce().map { it.monthOrder }
+    }
+
+    suspend fun clearPendingDeletedMonthOrder(monthOrder: Int) {
+        dao.removePendingDeletedPayslip(monthOrder)
     }
 
     suspend fun getPayrollConfigOnce(): PayrollConfigEntity {
         return dao.getPayrollConfigOnce() ?: PayrollConfigEntity()
     }
 
-    suspend fun savePayrollConfig(config: PayrollConfigEntity) {
+    suspend fun savePayrollConfig(config: PayrollConfigEntity, markDirty: Boolean = true) {
         dao.upsertPayrollConfig(config.copy(id = 1))
+        if (markDirty) markPendingSync()
     }
 
     suspend fun getAllPayslipsOnce(): List<PayslipEntity> = dao.getAllPayslipsOnce()
@@ -38,17 +72,25 @@ class PayslipRepository(private val dao: PayslipDao) {
 
     suspend fun getAllTransactionsOnce(): List<TransactionEntity> = dao.getAllTransactionsOnce()
 
-    suspend fun upsertPayslipForMonth(payslip: PayslipEntity) {
+    suspend fun upsertPayslipForMonth(payslip: PayslipEntity, markDirty: Boolean = true) {
         val existing = dao.getPayslipByMonthOrder(payslip.monthOrder)
         if (existing != null) {
             dao.insertPayslip(payslip.copy(id = existing.id))
         } else {
             dao.insertPayslip(payslip)
         }
+        dao.removePendingDeletedPayslip(payslip.monthOrder)
+        if (markDirty) markPendingSync()
     }
 
-    suspend fun deletePayslip(id: Int) {
+    suspend fun deletePayslip(id: Int): Int? {
+        val existing = dao.getPayslipById(id)
         dao.deletePayslipById(id)
+        if (existing != null) {
+            dao.upsertPendingDeletedPayslip(PendingDeletedPayslipEntity(existing.monthOrder))
+            markPendingSync()
+        }
+        return existing?.monthOrder
     }
 
     suspend fun insertTransaction(transaction: TransactionEntity) {
@@ -63,10 +105,12 @@ class PayslipRepository(private val dao: PayslipDao) {
 
     suspend fun upsertSalaryRevision(revision: SalaryRevisionEntity) {
         dao.upsertSalaryRevision(revision)
+        markPendingSync()
     }
 
     suspend fun deleteSalaryRevision(monthOrder: Int) {
         dao.deleteSalaryRevision(monthOrder)
+        markPendingSync()
     }
 
     suspend fun clearAllLocalRecords() {
@@ -74,6 +118,7 @@ class PayslipRepository(private val dao: PayslipDao) {
         dao.clearAllAttendanceDays()
         dao.clearAllTransactions()
         dao.clearAllSalaryRevisions()
+        dao.clearPendingDeletedPayslips()
     }
 
     suspend fun restoreConfigFromCloud(cloud: CloudPayrollConfig) {
@@ -114,56 +159,90 @@ class PayslipRepository(private val dao: PayslipDao) {
     suspend fun replacePayslipsFromCloud(cloudSlips: List<CloudPayslip>, activeConfig: PayrollConfigEntity) {
         if (cloudSlips.isEmpty()) return
         dao.clearAllPayslips()
-        val entities = cloudSlips.map { cloud ->
-            val otRate = activeConfig.effectiveOtRate
-            val otAmt = PayrollCalculator.round2(cloud.otHours * otRate)
-            val transAmt = if (activeConfig.transportMode == "MONTHLY") {
-                activeConfig.transportRate
-            } else {
-                PayrollCalculator.round2(cloud.workingDays * activeConfig.transportRate)
-            }
-            val foodAmt = if (activeConfig.foodMode == "MONTHLY") {
-                activeConfig.foodRate
-            } else {
-                PayrollCalculator.round2(cloud.workingDays * activeConfig.foodRate)
-            }
-            PayslipEntity(
-                slipNumber = cloud.slipNumber,
-                monthOrder = cloud.monthOrder.toInt(),
-                monthTitleEn = cloud.monthLabel,
-                periodStart = cloud.periodStart,
-                periodEnd = cloud.periodEnd,
-                cycleCalendarDays = cloud.cycleCalendarDays.toInt(),
-                workingDays = cloud.workingDays,
-                totalAbsentDays = cloud.basicAbsentDays,
-                basicAbsentDays = cloud.basicAbsentDays,
-                lateDays = 0.0,
-                fridayDays = cloud.fridayDays,
-                holidayDays = cloud.holidayDays,
-                cOffDays = cloud.cOffDays,
-                adjustmentDays = 0.0,
-                otHours = cloud.otHours,
-                payableDays = cloud.workingDays + cloud.fridayDays + cloud.holidayDays + cloud.cOffDays,
-                basicSalary = activeConfig.basicSalary,
-                houseRent = activeConfig.houseRent,
-                medicalAllowance = activeConfig.medicalAllowance,
-                otRate = otRate,
-                transportDailyRate = activeConfig.transportRate,
-                foodDailyRate = activeConfig.foodRate,
-                otherAllowance = activeConfig.otherFixedAllowance,
-                attendanceBonus = 0.0,
-                printedOvertimeAmount = otAmt,
-                printedTransportAllowance = transAmt,
-                printedFoodAllowance = foodAmt,
-                printedGrossEarnings = cloud.grossEarnings,
-                printedAbsentDeduction = cloud.absentDeduction,
-                printedNetPayable = cloud.netPayable,
-                absentRule = activeConfig.absentRule,
-                verified = true,
-                note = "Restored from Cloud Backup"
-            )
-        }
+        val entities = cloudSlips.map { cloud -> mapCloudPayslipToEntity(cloud, activeConfig) }
         dao.insertAll(entities)
+    }
+
+    /**
+     * Merges remote cloud records into the local Room cache without discarding un-synced local edits.
+     */
+    suspend fun mergeCloudCacheIntoLocal(
+        cloudConfig: CloudPayrollConfig?,
+        cloudSlips: List<CloudPayslip>,
+        cloudDays: List<CloudAttendanceDay>
+    ) {
+        if (cloudConfig != null) {
+            restoreConfigFromCloud(cloudConfig)
+        }
+        val activeConfig = getPayrollConfigOnce()
+        val pendingDeletes = getPendingDeletedMonthOrdersOnce().toSet()
+        for (cloud in cloudSlips) {
+            val order = cloud.monthOrder.toInt()
+            if (order in pendingDeletes) continue
+            val mapped = mapCloudPayslipToEntity(cloud, activeConfig)
+            val existing = dao.getPayslipByMonthOrder(order)
+            if (existing != null) {
+                dao.insertPayslip(mapped.copy(id = existing.id))
+            } else {
+                dao.insertPayslip(mapped)
+            }
+        }
+        if (cloudDays.isNotEmpty()) {
+            replaceAttendanceFromCloud(cloudDays)
+        }
+    }
+
+    private fun mapCloudPayslipToEntity(
+        cloud: CloudPayslip,
+        activeConfig: PayrollConfigEntity
+    ): PayslipEntity {
+        val otRate = activeConfig.effectiveOtRate
+        val otAmt = PayrollCalculator.round2(cloud.otHours * otRate)
+        val transAmt = if (activeConfig.transportMode == "MONTHLY") {
+            activeConfig.transportRate
+        } else {
+            PayrollCalculator.round2(cloud.workingDays * activeConfig.transportRate)
+        }
+        val foodAmt = if (activeConfig.foodMode == "MONTHLY") {
+            activeConfig.foodRate
+        } else {
+            PayrollCalculator.round2(cloud.workingDays * activeConfig.foodRate)
+        }
+        return PayslipEntity(
+            slipNumber = cloud.slipNumber,
+            monthOrder = cloud.monthOrder.toInt(),
+            monthTitleEn = cloud.monthLabel,
+            periodStart = cloud.periodStart,
+            periodEnd = cloud.periodEnd,
+            cycleCalendarDays = cloud.cycleCalendarDays.toInt(),
+            workingDays = cloud.workingDays,
+            totalAbsentDays = cloud.basicAbsentDays,
+            basicAbsentDays = cloud.basicAbsentDays,
+            lateDays = 0.0,
+            fridayDays = cloud.fridayDays,
+            holidayDays = cloud.holidayDays,
+            cOffDays = cloud.cOffDays,
+            adjustmentDays = 0.0,
+            otHours = cloud.otHours,
+            payableDays = cloud.workingDays + cloud.fridayDays + cloud.holidayDays + cloud.cOffDays,
+            basicSalary = activeConfig.basicSalary,
+            houseRent = activeConfig.houseRent,
+            medicalAllowance = activeConfig.medicalAllowance,
+            otRate = otRate,
+            transportDailyRate = activeConfig.transportRate,
+            foodDailyRate = activeConfig.foodRate,
+            otherAllowance = activeConfig.otherFixedAllowance,
+            attendanceBonus = 0.0,
+            printedOvertimeAmount = otAmt,
+            printedTransportAllowance = transAmt,
+            printedFoodAllowance = foodAmt,
+            printedGrossEarnings = cloud.grossEarnings,
+            printedAbsentDeduction = cloud.absentDeduction,
+            printedNetPayable = cloud.netPayable,
+            absentRule = activeConfig.absentRule,
+            verified = true,
+            note = "Synced from Cloud"
+        )
     }
 
     suspend fun replaceAttendanceFromCloud(cloudDays: List<CloudAttendanceDay>) {
@@ -196,7 +275,8 @@ class PayslipRepository(private val dao: PayslipDao) {
         dao.insertAllTransactions(entities)
     }
 
-    suspend fun upsertAttendanceDay(day: AttendanceDayEntity) {
+    suspend fun upsertAttendanceDay(day: AttendanceDayEntity, markDirty: Boolean = true) {
         dao.upsertAttendanceDay(day)
+        if (markDirty) markPendingSync()
     }
 }

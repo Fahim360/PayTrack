@@ -380,4 +380,74 @@ class CloudBackupRepository(private val db: FirebaseFirestore) {
             Result.failure(e)
         }
     }
+
+    suspend fun deletePayslipFromCloud(
+        userId: String,
+        monthOrder: Int
+    ): Result<Unit> {
+        val safeDocId = "slip_$monthOrder".replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+        val docRef = db.collection("users").document(userId)
+            .collection("payslips").document(safeDocId)
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Authenticated user mismatch" }
+            docRef.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchCloudSnapshotOnce(userId: String): Result<CloudCacheSnapshot> {
+        val basePath = "users/$userId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Authenticated user mismatch" }
+            val userDoc = db.collection("users").document(uid)
+
+            val configSnap = userDoc.collection("config").document("default").get().await()
+            val cloudConfig = if (configSnap.exists()) {
+                configSnap.toObject(
+                    CloudPayrollConfig::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                )
+            } else {
+                null
+            }
+
+            val payslipsSnap = userDoc.collection("payslips").get().await()
+            val cloudPayslips = payslipsSnap.toObjects(
+                CloudPayslip::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            ).sortedByDescending { it.monthOrder }
+
+            val attendanceSnap = userDoc.collection("attendance_days").get().await()
+            val cloudDays = attendanceSnap.toObjects(
+                CloudAttendanceDay::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            ).sortedBy { it.dateKey }
+
+            Result.success(
+                CloudCacheSnapshot(
+                    config = cloudConfig,
+                    payslips = cloudPayslips,
+                    attendanceDays = cloudDays
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, basePath)
+            Result.failure(e)
+        }
+    }
 }
+
+data class CloudCacheSnapshot(
+    val config: CloudPayrollConfig?,
+    val payslips: List<CloudPayslip>,
+    val attendanceDays: List<CloudAttendanceDay>
+)

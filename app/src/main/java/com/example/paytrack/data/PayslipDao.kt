@@ -74,6 +74,9 @@ interface PayslipDao {
     @Query("DELETE FROM transactions")
     suspend fun clearAllTransactions()
 
+    @Query("SELECT * FROM payslips WHERE id = :id LIMIT 1")
+    suspend fun getPayslipById(id: Int): PayslipEntity?
+
     @Query("SELECT * FROM salary_revisions ORDER BY effectiveMonthOrder ASC")
     fun observeAllSalaryRevisions(): Flow<List<SalaryRevisionEntity>>
 
@@ -88,4 +91,25 @@ interface PayslipDao {
 
     @Query("DELETE FROM salary_revisions")
     suspend fun clearAllSalaryRevisions()
+
+    @Query("SELECT * FROM sync_metadata WHERE id = 1 LIMIT 1")
+    fun observeSyncMetadata(): Flow<SyncMetadataEntity?>
+
+    @Query("SELECT * FROM sync_metadata WHERE id = 1 LIMIT 1")
+    suspend fun getSyncMetadataOnce(): SyncMetadataEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSyncMetadata(metadata: SyncMetadataEntity)
+
+    @Query("SELECT * FROM pending_deleted_payslips")
+    suspend fun getPendingDeletedPayslipsOnce(): List<PendingDeletedPayslipEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPendingDeletedPayslip(item: PendingDeletedPayslipEntity)
+
+    @Query("DELETE FROM pending_deleted_payslips WHERE monthOrder = :monthOrder")
+    suspend fun removePendingDeletedPayslip(monthOrder: Int)
+
+    @Query("DELETE FROM pending_deleted_payslips")
+    suspend fun clearPendingDeletedPayslips()
 }
