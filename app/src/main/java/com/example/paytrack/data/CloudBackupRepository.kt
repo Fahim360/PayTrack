@@ -71,10 +71,19 @@ class CloudBackupRepository(private val db: FirebaseFirestore) {
             db.collection("users").document(uid).collection("payslips")
                 .snapshots()
                 .map { snapshot ->
-                    snapshot.toObjects(
+                    val allSlips = snapshot.toObjects(
                         CloudPayslip::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedByDescending { it.monthOrder }
+                    )
+                    // Prefer canonical slip_ doc if both slip_ and legacy web month_ exist
+                    val deduped = linkedMapOf<Long, CloudPayslip>()
+                    for (slip in allSlips) {
+                        val existing = deduped[slip.monthOrder]
+                        if (existing == null || slip.id.startsWith("slip_")) {
+                            deduped[slip.monthOrder] = slip
+                        }
+                    }
+                    deduped.values.sortedByDescending { it.monthOrder }
                 }
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
@@ -153,7 +162,7 @@ class CloudBackupRepository(private val db: FirebaseFirestore) {
                 "medicalAllowance" to config.medicalAllowance.coerceAtLeast(0.0),
                 "otherAllowance" to config.otherFixedAllowance.coerceAtLeast(0.0),
                 "attendanceBonus" to config.attendanceBonus.coerceAtLeast(0.0),
-                "otRate" to config.customOtRate.coerceAtLeast(0.0),
+                "otRate" to config.effectiveOtRate.coerceAtLeast(0.0),
                 "otDivisor" to config.otDivisor.coerceAtLeast(0.0),
                 "transportRate" to config.transportRate.coerceAtLeast(0.0),
                 "foodRate" to config.foodRate.coerceAtLeast(0.0),
@@ -381,17 +390,122 @@ class CloudBackupRepository(private val db: FirebaseFirestore) {
         }
     }
 
+    fun observeCloudSalaryRevisions(userId: String): Flow<List<CloudSalaryRevision>> = flow {
+        val uid = requireUserId()
+        check(uid == userId) { "Authenticated user mismatch" }
+        val path = "users/$uid/salary_revisions"
+        emitAll(
+            db.collection("users").document(uid).collection("salary_revisions")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        CloudSalaryRevision::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedBy { it.effectiveMonthOrder }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun backupSalaryRevisionsToCloud(
+        userId: String,
+        revisions: List<SalaryRevisionEntity>
+    ): Result<Int> {
+        var docPath = "users/$userId/salary_revisions"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Authenticated user mismatch" }
+            var count = 0
+            for (rev in revisions) {
+                val safeOrder = rev.effectiveMonthOrder.coerceIn(200001, 210012)
+                val safeDocId = "rev_$safeOrder".replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+                val docRef = db.collection("users").document(uid)
+                    .collection("salary_revisions").document(safeDocId)
+                docPath = docRef.path
+                val safeLabel = rev.effectiveLabel.trim().ifBlank { "Month $safeOrder" }.take(60)
+                val existingSnap = docRef.get().await()
+                val mutableFields = mapOf(
+                    "effectiveLabel" to safeLabel,
+                    "basicSalary" to rev.basicSalary.coerceAtLeast(0.0),
+                    "houseRent" to rev.houseRent.coerceAtLeast(0.0),
+                    "medicalAllowance" to rev.medicalAllowance.coerceAtLeast(0.0),
+                    "otherFixedAllowance" to rev.otherFixedAllowance.coerceAtLeast(0.0),
+                    "otDivisor" to rev.otDivisor.coerceAtLeast(0.0),
+                    "customOtRate" to rev.customOtRate.coerceAtLeast(0.0),
+                    "transportRate" to rev.transportRate.coerceAtLeast(0.0),
+                    "foodRate" to rev.foodRate.coerceAtLeast(0.0),
+                    "note" to rev.note.take(200),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (existingSnap.exists()) {
+                    docRef.update(mutableFields).await()
+                } else {
+                    val createPayload = mutableFields + mapOf(
+                        "userId" to uid,
+                        "effectiveMonthOrder" to safeOrder.toLong(),
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                    docRef.set(createPayload).await()
+                }
+                count++
+            }
+            Result.success(count)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteSalaryRevisionFromCloud(
+        userId: String,
+        effectiveMonthOrder: Int
+    ): Result<Unit> {
+        val safeDocId = "rev_$effectiveMonthOrder".replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+        val docRef = db.collection("users").document(userId)
+            .collection("salary_revisions").document(safeDocId)
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Authenticated user mismatch" }
+            docRef.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun deletePayslipFromCloud(
         userId: String,
         monthOrder: Int
     ): Result<Unit> {
         val safeDocId = "slip_$monthOrder".replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+        val legacyDocId = "month_$monthOrder".replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
         val docRef = db.collection("users").document(userId)
             .collection("payslips").document(safeDocId)
         return try {
             val uid = requireUserId()
             check(uid == userId) { "Authenticated user mismatch" }
             docRef.delete().await()
+            // Also clean up any legacy web month_ document if present
+            runCatching {
+                db.collection("users").document(uid)
+                    .collection("payslips").document(legacyDocId)
+                    .delete().await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -408,7 +522,15 @@ class CloudBackupRepository(private val db: FirebaseFirestore) {
             check(uid == userId) { "Authenticated user mismatch" }
             val userDoc = db.collection("users").document(uid)
 
-            val configSnap = userDoc.collection("config").document("default").get().await()
+            var configSnap = userDoc.collection("config").document("default").get().await()
+            if (!configSnap.exists()) {
+                val legacySnap = runCatching {
+                    userDoc.collection("config").document("main").get().await()
+                }.getOrNull()
+                if (legacySnap != null && legacySnap.exists()) {
+                    configSnap = legacySnap
+                }
+            }
             val cloudConfig = if (configSnap.exists()) {
                 configSnap.toObject(
                     CloudPayrollConfig::class.java,
@@ -419,10 +541,18 @@ class CloudBackupRepository(private val db: FirebaseFirestore) {
             }
 
             val payslipsSnap = userDoc.collection("payslips").get().await()
-            val cloudPayslips = payslipsSnap.toObjects(
+            val rawSlips = payslipsSnap.toObjects(
                 CloudPayslip::class.java,
                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-            ).sortedByDescending { it.monthOrder }
+            )
+            val dedupedSlips = linkedMapOf<Long, CloudPayslip>()
+            for (slip in rawSlips) {
+                val existing = dedupedSlips[slip.monthOrder]
+                if (existing == null || slip.id.startsWith("slip_")) {
+                    dedupedSlips[slip.monthOrder] = slip
+                }
+            }
+            val cloudPayslips = dedupedSlips.values.sortedByDescending { it.monthOrder }
 
             val attendanceSnap = userDoc.collection("attendance_days").get().await()
             val cloudDays = attendanceSnap.toObjects(
@@ -430,11 +560,18 @@ class CloudBackupRepository(private val db: FirebaseFirestore) {
                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
             ).sortedBy { it.dateKey }
 
+            val revisionsSnap = userDoc.collection("salary_revisions").get().await()
+            val cloudRevisions = revisionsSnap.toObjects(
+                CloudSalaryRevision::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            ).sortedBy { it.effectiveMonthOrder }
+
             Result.success(
                 CloudCacheSnapshot(
                     config = cloudConfig,
                     payslips = cloudPayslips,
-                    attendanceDays = cloudDays
+                    attendanceDays = cloudDays,
+                    salaryRevisions = cloudRevisions
                 )
             )
         } catch (e: CancellationException) {
@@ -449,5 +586,6 @@ class CloudBackupRepository(private val db: FirebaseFirestore) {
 data class CloudCacheSnapshot(
     val config: CloudPayrollConfig?,
     val payslips: List<CloudPayslip>,
-    val attendanceDays: List<CloudAttendanceDay>
+    val attendanceDays: List<CloudAttendanceDay>,
+    val salaryRevisions: List<CloudSalaryRevision> = emptyList()
 )

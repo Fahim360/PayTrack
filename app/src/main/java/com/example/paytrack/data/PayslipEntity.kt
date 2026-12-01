@@ -10,23 +10,23 @@ import kotlin.math.roundToLong
 @Entity(tableName = "payroll_config")
 data class PayrollConfigEntity(
     @PrimaryKey val id: Int = 1,
-    val companyName: String = "My Company",
+    val companyName: String = "",
     val employeeName: String = "",
     val employeeId: String = "",
-    val designation: String = "Employee",
+    val designation: String = "",
     val currencySymbol: String = "৳",
-    val basicSalary: Double = 6950.00,
-    val houseRent: Double = 3475.00,
-    val medicalAllowance: Double = 2375.00,
+    val basicSalary: Double = 0.00,
+    val houseRent: Double = 0.00,
+    val medicalAllowance: Double = 0.00,
     val otherFixedAllowance: Double = 0.00,
     val attendanceBonus: Double = 0.00,
     val otDivisor: Double = 104.0,
-    val customOtRate: Double = 66.83,
+    val customOtRate: Double = 0.00,
     val transportMode: String = "DAILY", // DAILY or MONTHLY
-    val transportRate: Double = 15.00,
+    val transportRate: Double = 0.00,
     val foodMode: String = "DAILY", // DAILY or MONTHLY
-    val foodRate: Double = 50.00,
-    val cycleStartDay: Int = 26, // 1..28
+    val foodRate: Double = 0.00,
+    val cycleStartDay: Int = 1, // 1..28
     val weeklyOffDay: String = "FRIDAY", // FRIDAY, SATURDAY, SUNDAY
     val absentRule: String = "BASIC_CYCLE_DAYS", // BASIC_CYCLE_DAYS, BASIC_30_DAYS, GROSS_CYCLE_DAYS, GROSS_30_DAYS
     val taxPercent: Double = 0.0,
@@ -136,6 +136,11 @@ data class SyncMetadataEntity(
 @Entity(tableName = "pending_deleted_payslips")
 data class PendingDeletedPayslipEntity(
     @PrimaryKey val monthOrder: Int
+)
+
+@Entity(tableName = "pending_deleted_revisions")
+data class PendingDeletedRevisionEntity(
+    @PrimaryKey val effectiveMonthOrder: Int
 )
 
 data class CyclePayrollBreakdown(
@@ -324,17 +329,17 @@ object PayrollCalculator {
         employeeId = "",
         designation = "Production Staff",
         currencySymbol = "৳",
-        basicSalary = 6950.00,
-        houseRent = 3475.00,
-        medicalAllowance = 2375.00,
+        basicSalary = 10000.00,
+        houseRent = 5000.00,
+        medicalAllowance = 2000.00,
         otherFixedAllowance = 0.00,
         attendanceBonus = 0.00,
         otDivisor = 104.0,
-        customOtRate = 66.83,
+        customOtRate = 96.15,
         transportMode = "DAILY",
-        transportRate = 15.00,
+        transportRate = 20.00,
         foodMode = "DAILY",
-        foodRate = 50.00,
+        foodRate = 60.00,
         cycleStartDay = 26,
         weeklyOffDay = "FRIDAY",
         absentRule = "BASIC_CYCLE_DAYS",

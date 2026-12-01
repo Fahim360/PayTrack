@@ -16,17 +16,53 @@ class PayslipRepository(private val dao: PayslipDao) {
 
     suspend fun initializeIfFirstLaunch(defaultEmployeeName: String) {
         if (dao.countPayrollConfig() == 0) {
-            val starterConfig = PayrollConfigEntity(
-                employeeName = defaultEmployeeName.ifBlank { "Employee" }
+            val cleanConfig = PayrollConfigEntity(
+                employeeName = defaultEmployeeName.trim()
             )
-            dao.upsertPayrollConfig(starterConfig)
-            if (dao.getAllPayslipsOnce().isEmpty()) {
-                dao.insertAll(PayrollCalculator.initialStarterPayslips())
-            }
+            dao.upsertPayrollConfig(cleanConfig)
         }
         if (dao.getSyncMetadataOnce() == null) {
             dao.upsertSyncMetadata(SyncMetadataEntity())
         }
+    }
+
+    suspend fun resetForAccountSwitch(employeeName: String) {
+        val currentCfg = dao.getPayrollConfigOnce()
+        dao.clearAllPayslips()
+        dao.clearAllAttendanceDays()
+        dao.clearAllTransactions()
+        dao.clearAllSalaryRevisions()
+        dao.clearPendingDeletedPayslips()
+        dao.clearPendingDeletedRevisions()
+        dao.upsertPayrollConfig(
+            PayrollConfigEntity(
+                id = 1,
+                employeeName = employeeName.trim(),
+                autoCheckUpdates = currentCfg?.autoCheckUpdates ?: true
+            )
+        )
+        dao.upsertSyncMetadata(SyncMetadataEntity())
+    }
+
+    suspend fun applyImportedBackup(bundle: ImportedBackupBundle) {
+        if (bundle.config != null) {
+            dao.upsertPayrollConfig(bundle.config.copy(id = 1))
+        }
+        if (bundle.revisions.isNotEmpty()) {
+            dao.clearAllSalaryRevisions()
+            dao.clearPendingDeletedRevisions()
+            dao.insertAllSalaryRevisions(bundle.revisions)
+        }
+        if (bundle.payslips.isNotEmpty()) {
+            dao.clearAllPayslips()
+            dao.clearPendingDeletedPayslips()
+            dao.insertAll(bundle.payslips)
+        }
+        if (bundle.attendanceDays.isNotEmpty()) {
+            dao.clearAllAttendanceDays()
+            dao.upsertAllAttendanceDays(bundle.attendanceDays)
+        }
+        markPendingSync()
     }
 
     suspend fun getSyncMetadataOnce(): SyncMetadataEntity {
@@ -55,6 +91,14 @@ class PayslipRepository(private val dao: PayslipDao) {
 
     suspend fun clearPendingDeletedMonthOrder(monthOrder: Int) {
         dao.removePendingDeletedPayslip(monthOrder)
+    }
+
+    suspend fun getPendingDeletedRevisionOrdersOnce(): List<Int> {
+        return dao.getPendingDeletedRevisionsOnce().map { it.effectiveMonthOrder }
+    }
+
+    suspend fun clearPendingDeletedRevisionOrder(effectiveMonthOrder: Int) {
+        dao.removePendingDeletedRevision(effectiveMonthOrder)
     }
 
     suspend fun getPayrollConfigOnce(): PayrollConfigEntity {
@@ -103,13 +147,15 @@ class PayslipRepository(private val dao: PayslipDao) {
 
     suspend fun getAllSalaryRevisionsOnce(): List<SalaryRevisionEntity> = dao.getAllSalaryRevisionsOnce()
 
-    suspend fun upsertSalaryRevision(revision: SalaryRevisionEntity) {
+    suspend fun upsertSalaryRevision(revision: SalaryRevisionEntity, markDirty: Boolean = true) {
         dao.upsertSalaryRevision(revision)
-        markPendingSync()
+        dao.removePendingDeletedRevision(revision.effectiveMonthOrder)
+        if (markDirty) markPendingSync()
     }
 
     suspend fun deleteSalaryRevision(monthOrder: Int) {
         dao.deleteSalaryRevision(monthOrder)
+        dao.upsertPendingDeletedRevision(PendingDeletedRevisionEntity(monthOrder))
         markPendingSync()
     }
 
@@ -119,6 +165,7 @@ class PayslipRepository(private val dao: PayslipDao) {
         dao.clearAllTransactions()
         dao.clearAllSalaryRevisions()
         dao.clearPendingDeletedPayslips()
+        dao.clearPendingDeletedRevisions()
     }
 
     suspend fun restoreConfigFromCloud(cloud: CloudPayrollConfig) {
@@ -163,33 +210,183 @@ class PayslipRepository(private val dao: PayslipDao) {
         dao.insertAll(entities)
     }
 
+    suspend fun replaceSalaryRevisionsFromCloud(cloudRevisions: List<CloudSalaryRevision>) {
+        dao.clearAllSalaryRevisions()
+        dao.clearPendingDeletedRevisions()
+        if (cloudRevisions.isEmpty()) return
+        val entities = cloudRevisions.map { mapCloudSalaryRevisionToEntity(it) }
+        dao.insertAllSalaryRevisions(entities)
+    }
+
     /**
-     * Merges remote cloud records into the local Room cache without discarding un-synced local edits.
+     * Merges remote cloud records (e.g., from PayTrack-Web) into the local Room cache without
+     * marking local changes dirty, preventing write-back echo loops.
+     * Returns true if any local Room row was inserted, updated, or deleted.
      */
     suspend fun mergeCloudCacheIntoLocal(
         cloudConfig: CloudPayrollConfig?,
         cloudSlips: List<CloudPayslip>,
-        cloudDays: List<CloudAttendanceDay>
-    ) {
+        cloudDays: List<CloudAttendanceDay>,
+        cloudRevisions: List<CloudSalaryRevision> = emptyList(),
+        reconcileRemoteDeletions: Boolean = false
+    ): Boolean {
+        var changed = false
+
         if (cloudConfig != null) {
-            restoreConfigFromCloud(cloudConfig)
-        }
-        val activeConfig = getPayrollConfigOnce()
-        val pendingDeletes = getPendingDeletedMonthOrdersOnce().toSet()
-        for (cloud in cloudSlips) {
-            val order = cloud.monthOrder.toInt()
-            if (order in pendingDeletes) continue
-            val mapped = mapCloudPayslipToEntity(cloud, activeConfig)
-            val existing = dao.getPayslipByMonthOrder(order)
-            if (existing != null) {
-                dao.insertPayslip(mapped.copy(id = existing.id))
-            } else {
-                dao.insertPayslip(mapped)
+            val currentLocal = dao.getPayrollConfigOnce()
+            val mappedConfig = mapCloudConfigToEntity(cloudConfig, currentLocal)
+            if (currentLocal != mappedConfig) {
+                dao.upsertPayrollConfig(mappedConfig)
+                changed = true
             }
         }
-        if (cloudDays.isNotEmpty()) {
-            replaceAttendanceFromCloud(cloudDays)
+
+        val activeConfig = getPayrollConfigOnce()
+        val pendingDeletedRevisions = getPendingDeletedRevisionOrdersOnce().toSet()
+        val existingRevisionsByOrder = dao.getAllSalaryRevisionsOnce().associateBy { it.effectiveMonthOrder }
+        val remoteRevisionOrders = mutableSetOf<Int>()
+        for (cloudRev in cloudRevisions) {
+            val order = cloudRev.effectiveMonthOrder.toInt()
+            remoteRevisionOrders.add(order)
+            if (order in pendingDeletedRevisions) continue
+            val mapped = mapCloudSalaryRevisionToEntity(cloudRev)
+            if (existingRevisionsByOrder[order] != mapped) {
+                dao.upsertSalaryRevision(mapped)
+                changed = true
+            }
         }
+        if (reconcileRemoteDeletions && cloudConfig != null) {
+            for (localRev in existingRevisionsByOrder.values) {
+                if (localRev.effectiveMonthOrder !in remoteRevisionOrders && localRev.effectiveMonthOrder !in pendingDeletedRevisions) {
+                    dao.deleteSalaryRevision(localRev.effectiveMonthOrder)
+                    changed = true
+                }
+            }
+        }
+
+        val currentRevisions = dao.getAllSalaryRevisionsOnce()
+        val pendingDeletes = getPendingDeletedMonthOrdersOnce().toSet()
+        val existingSlipsByOrder = dao.getAllPayslipsOnce().associateBy { it.monthOrder }
+        val remoteSlipOrders = mutableSetOf<Int>()
+        for (cloud in cloudSlips) {
+            val order = cloud.monthOrder.toInt()
+            remoteSlipOrders.add(order)
+            if (order in pendingDeletes) continue
+            val effectiveCfg = PayrollCalculator.effectiveConfigForMonth(activeConfig, currentRevisions, order)
+            val mapped = mapCloudPayslipToEntity(cloud, effectiveCfg)
+            val existing = existingSlipsByOrder[order]
+            if (existing != null) {
+                val merged = mapped.copy(
+                    id = existing.id,
+                    note = existing.note.ifBlank { mapped.note }
+                )
+                if (hasPayslipChanged(existing, merged)) {
+                    dao.insertPayslip(merged)
+                    changed = true
+                }
+            } else {
+                dao.insertPayslip(mapped)
+                changed = true
+            }
+        }
+        if (reconcileRemoteDeletions && cloudConfig != null) {
+            for (localSlip in existingSlipsByOrder.values) {
+                if (localSlip.monthOrder !in remoteSlipOrders && localSlip.monthOrder !in pendingDeletes) {
+                    dao.deletePayslipById(localSlip.id)
+                    changed = true
+                }
+            }
+        }
+
+        if (cloudDays.isNotEmpty()) {
+            val existingDaysByKey = dao.getAllAttendanceDaysOnce().associateBy { it.dateKey }
+            val updatedDays = mutableListOf<AttendanceDayEntity>()
+            for (cloudDay in cloudDays) {
+                val mapped = AttendanceDayEntity(
+                    dateKey = cloudDay.dateKey,
+                    status = cloudDay.status,
+                    otHours = cloudDay.otHours,
+                    note = cloudDay.note
+                )
+                if (existingDaysByKey[cloudDay.dateKey] != mapped) {
+                    updatedDays.add(mapped)
+                }
+            }
+            if (updatedDays.isNotEmpty()) {
+                dao.upsertAllAttendanceDays(updatedDays)
+                changed = true
+            }
+        }
+
+        return changed
+    }
+
+    private fun mapCloudConfigToEntity(
+        cloud: CloudPayrollConfig,
+        currentLocal: PayrollConfigEntity?
+    ): PayrollConfigEntity {
+        val modeParts = cloud.allowanceMode.split("|")
+        val tMode = modeParts.getOrNull(0)?.takeIf { it == "MONTHLY" || it == "DAILY" } ?: "DAILY"
+        val fMode = modeParts.getOrNull(1)?.takeIf { it == "MONTHLY" || it == "DAILY" } ?: "DAILY"
+        return PayrollConfigEntity(
+            id = 1,
+            companyName = cloud.companyName,
+            employeeName = cloud.employeeName,
+            employeeId = cloud.employeeId,
+            designation = cloud.designation,
+            currencySymbol = cloud.currencySymbol.ifBlank { "৳" },
+            basicSalary = cloud.basicSalary,
+            houseRent = cloud.houseRent,
+            medicalAllowance = cloud.medicalAllowance,
+            otherFixedAllowance = cloud.otherAllowance,
+            attendanceBonus = cloud.attendanceBonus,
+            otDivisor = cloud.otDivisor,
+            customOtRate = cloud.otRate,
+            transportMode = tMode,
+            transportRate = cloud.transportRate,
+            foodMode = fMode,
+            foodRate = cloud.foodRate,
+            cycleStartDay = cloud.cycleStartDay.toInt().coerceIn(1, 28),
+            weeklyOffDay = cloud.weeklyOffDay,
+            absentRule = cloud.absentRule,
+            taxPercent = cloud.taxPercent,
+            fixedDeduction = cloud.fixedDeduction,
+            githubRepo = currentLocal?.githubRepo ?: com.example.paytrack.BuildConfig.GITHUB_RELEASE_REPO,
+            autoCheckUpdates = currentLocal?.autoCheckUpdates ?: true
+        )
+    }
+
+    private fun mapCloudSalaryRevisionToEntity(cloud: CloudSalaryRevision): SalaryRevisionEntity {
+        return SalaryRevisionEntity(
+            effectiveMonthOrder = cloud.effectiveMonthOrder.toInt(),
+            effectiveLabel = cloud.effectiveLabel,
+            basicSalary = cloud.basicSalary,
+            houseRent = cloud.houseRent,
+            medicalAllowance = cloud.medicalAllowance,
+            otherFixedAllowance = cloud.otherFixedAllowance,
+            otDivisor = cloud.otDivisor,
+            customOtRate = cloud.customOtRate,
+            transportRate = cloud.transportRate,
+            foodRate = cloud.foodRate,
+            note = cloud.note
+        )
+    }
+
+    private fun hasPayslipChanged(existing: PayslipEntity, incoming: PayslipEntity): Boolean {
+        return existing.slipNumber != incoming.slipNumber ||
+            existing.monthTitleEn != incoming.monthTitleEn ||
+            existing.periodStart != incoming.periodStart ||
+            existing.periodEnd != incoming.periodEnd ||
+            existing.cycleCalendarDays != incoming.cycleCalendarDays ||
+            existing.workingDays != incoming.workingDays ||
+            existing.basicAbsentDays != incoming.basicAbsentDays ||
+            existing.fridayDays != incoming.fridayDays ||
+            existing.holidayDays != incoming.holidayDays ||
+            existing.cOffDays != incoming.cOffDays ||
+            existing.otHours != incoming.otHours ||
+            existing.printedGrossEarnings != incoming.printedGrossEarnings ||
+            existing.printedAbsentDeduction != incoming.printedAbsentDeduction ||
+            existing.printedNetPayable != incoming.printedNetPayable
     }
 
     private fun mapCloudPayslipToEntity(

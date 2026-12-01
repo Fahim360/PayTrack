@@ -1,12 +1,15 @@
 package com.example.paytrack
 
+import android.content.Context
 import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -24,6 +27,7 @@ import com.example.paytrack.data.BiometricAvailability
 import com.example.paytrack.data.CloudBackupRepository
 import com.example.paytrack.data.NetworkMonitor
 import com.example.paytrack.data.PayslipRepository
+import com.example.paytrack.ui.AuthScreen
 import com.example.paytrack.ui.BiometricLockScreen
 import com.example.paytrack.ui.PayTrackScreen
 import com.example.paytrack.ui.PayslipViewModel
@@ -33,21 +37,48 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 
+private const val UI_PREFS_NAME = "paytrack_ui_prefs"
+private const val KEY_DARK_THEME_OVERRIDE = "dark_theme_override" // -1 = system, 0 = light, 1 = dark
+
 class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
+        val uiPrefs = getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE)
+
         setContent {
-            PayTrackTheme {
-                AppContent(activity = this)
+            val systemDark = isSystemInDarkTheme()
+            var darkOverride by remember {
+                mutableIntStateOf(uiPrefs.getInt(KEY_DARK_THEME_OVERRIDE, -1))
+            }
+            val effectiveDarkTheme = when (darkOverride) {
+                1 -> true
+                0 -> false
+                else -> systemDark
+            }
+
+            PayTrackTheme(darkTheme = effectiveDarkTheme) {
+                AppContent(
+                    activity = this,
+                    isDarkTheme = effectiveDarkTheme,
+                    onToggleDarkTheme = {
+                        val next = if (effectiveDarkTheme) 0 else 1
+                        darkOverride = next
+                        uiPrefs.edit().putInt(KEY_DARK_THEME_OVERRIDE, next).apply()
+                    }
+                )
             }
         }
     }
 }
 
 @Composable
-fun AppContent(activity: FragmentActivity) {
+fun AppContent(
+    activity: FragmentActivity,
+    isDarkTheme: Boolean,
+    onToggleDarkTheme: () -> Unit
+) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
@@ -108,34 +139,6 @@ fun AppContent(activity: FragmentActivity) {
         }
     }
 
-    val viewModel: PayslipViewModel = viewModel(
-        factory = remember(context) {
-            val appContext = context.applicationContext
-            val database = AppDatabase.getInstance(appContext)
-            val localRepo = PayslipRepository(database.payslipDao())
-            val networkMonitor = NetworkMonitor(appContext)
-            val lazyCloudRepo = lazy {
-                val databaseId = appContext.getString(R.string.firestore_database_id)
-                val firestore = FirebaseFirestore.getInstance(databaseId)
-                CloudBackupRepository(firestore)
-            }
-            PayslipViewModel.Factory(
-                repository = localRepo,
-                cloudRepositoryProvider = { lazyCloudRepo.value },
-                networkMonitor = networkMonitor,
-                initialUserId = Firebase.auth.currentUser?.uid,
-                initialDisplayName = Firebase.auth.currentUser?.displayName.orEmpty()
-            )
-        }
-    )
-
-    LaunchedEffect(currentUser?.uid, currentUser?.displayName) {
-        viewModel.onAuthUserChanged(
-            userId = currentUser?.uid,
-            displayName = currentUser?.displayName.orEmpty()
-        )
-    }
-
     if (biometricLockEnabled && !isUnlocked) {
         BiometricLockScreen(
             errorMessage = lockErrorMessage,
@@ -156,41 +159,83 @@ fun AppContent(activity: FragmentActivity) {
                 )
             }
         )
+    } else if (currentUser == null) {
+        AuthScreen(
+            isDarkTheme = isDarkTheme,
+            onToggleDarkTheme = onToggleDarkTheme,
+            onAuthSuccess = { currentUser = Firebase.auth.currentUser }
+        )
     } else {
-        PayTrackScreen(
-            viewModel = viewModel,
-            isSignedIn = currentUser != null,
-            biometricLockEnabled = biometricLockEnabled,
-            biometricAvailability = biometricAvailability,
-            onToggleBiometricLock = { enableRequested ->
-                if (biometricAvailability !is BiometricAvailability.Available) {
-                    BiometricAuthHelper.openSecuritySettings(context)
-                } else {
-                    BiometricAuthHelper.authenticate(
-                        activity = activity,
-                        title = if (enableRequested) "Enable App Lock" else "Disable App Lock",
-                        subtitle = "Confirm your identity to update PayTrack lock settings",
-                        onSuccess = {
-                            BiometricAuthHelper.setLockEnabled(context, enableRequested)
-                            biometricLockEnabled = enableRequested
-                            isUnlocked = true
-                        },
-                        onError = { _ -> }
+        val uid = currentUser!!.uid
+        val displayName = currentUser!!.displayName.orEmpty()
+
+        key(uid) {
+            val viewModel: PayslipViewModel = viewModel(
+                key = uid,
+                factory = remember(context, uid) {
+                    val appContext = context.applicationContext
+                    val database = AppDatabase.getInstance(appContext)
+                    val localRepo = PayslipRepository(database.payslipDao())
+                    val networkMonitor = NetworkMonitor(appContext)
+                    val lazyCloudRepo = lazy {
+                        val databaseId = appContext.getString(R.string.firestore_database_id)
+                        val firestore = FirebaseFirestore.getInstance(databaseId)
+                        CloudBackupRepository(firestore)
+                    }
+                    PayslipViewModel.Factory(
+                        repository = localRepo,
+                        cloudRepositoryProvider = { lazyCloudRepo.value },
+                        networkMonitor = networkMonitor,
+                        initialUserId = uid,
+                        initialDisplayName = displayName
                     )
                 }
-            },
-            onOpenBiometricSettings = {
-                BiometricAuthHelper.openSecuritySettings(context)
-            },
-            onLockNow = {
-                if (biometricLockEnabled && biometricAvailability is BiometricAvailability.Available) {
-                    lockErrorMessage = null
-                    isUnlocked = false
-                    promptTrigger++
-                }
-            },
-            onAuthSuccess = { currentUser = Firebase.auth.currentUser },
-            onSignedOut = { currentUser = null }
-        )
+            )
+
+            LaunchedEffect(uid, displayName) {
+                viewModel.onAuthUserChanged(
+                    userId = uid,
+                    displayName = displayName
+                )
+            }
+
+            PayTrackScreen(
+                viewModel = viewModel,
+                isSignedIn = true,
+                isDarkTheme = isDarkTheme,
+                onToggleDarkTheme = onToggleDarkTheme,
+                biometricLockEnabled = biometricLockEnabled,
+                biometricAvailability = biometricAvailability,
+                onToggleBiometricLock = { enableRequested ->
+                    if (biometricAvailability !is BiometricAvailability.Available) {
+                        BiometricAuthHelper.openSecuritySettings(context)
+                    } else {
+                        BiometricAuthHelper.authenticate(
+                            activity = activity,
+                            title = if (enableRequested) "Enable App Lock" else "Disable App Lock",
+                            subtitle = "Confirm your identity to update PayTrack lock settings",
+                            onSuccess = {
+                                BiometricAuthHelper.setLockEnabled(context, enableRequested)
+                                biometricLockEnabled = enableRequested
+                                isUnlocked = true
+                            },
+                            onError = { _ -> }
+                        )
+                    }
+                },
+                onOpenBiometricSettings = {
+                    BiometricAuthHelper.openSecuritySettings(context)
+                },
+                onLockNow = {
+                    if (biometricLockEnabled && biometricAvailability is BiometricAvailability.Available) {
+                        lockErrorMessage = null
+                        isUnlocked = false
+                        promptTrigger++
+                    }
+                },
+                onAuthSuccess = { currentUser = Firebase.auth.currentUser },
+                onSignedOut = { currentUser = null }
+            )
+        }
     }
 }

@@ -278,3 +278,57 @@ test("Authenticated owner: valid transaction create, list, partial update, and d
 
   await assertSucceeds(txRef.delete());
 });
+
+test("Authenticated owner: valid salary_revisions create, list, partial update, and delete succeed; unauth & cross-user denied", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const created = new Date(Date.now() - 10000);
+  const revRef = aliceDb.collection("users").doc(ALICE_UID).collection("salary_revisions").doc("rev_202612");
+
+  const payload = {
+    userId: ALICE_UID,
+    effectiveMonthOrder: 202612,
+    effectiveLabel: "December 2026",
+    basicSalary: 8200.0,
+    houseRent: 4100.0,
+    medicalAllowance: 2375.0,
+    otherFixedAllowance: 500.0,
+    otDivisor: 104.0,
+    customOtRate: 78.85,
+    transportRate: 15.0,
+    foodRate: 50.0,
+    note: "Annual increment",
+    createdAt: created,
+    updatedAt: created,
+  };
+
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("salary_revisions").doc("rev_202612").set(payload));
+  await assertSucceeds(revRef.set(payload));
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("salary_revisions").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("salary_revisions").get());
+
+  await assertSucceeds(
+    revRef.update({
+      basicSalary: 8500.0,
+      note: "Updated raise",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Reject negative salary and immutable createdAt overwrite
+  await assertFails(
+    revRef.update({
+      basicSalary: -100.0,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(
+    revRef.update({
+      createdAt: new Date(Date.now() - 500),
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  await assertSucceeds(revRef.delete());
+});

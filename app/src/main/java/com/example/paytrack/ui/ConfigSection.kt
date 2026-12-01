@@ -27,7 +27,6 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Sync
-import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
@@ -35,7 +34,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -63,7 +61,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.paytrack.BuildConfig
-import com.example.paytrack.data.AppUpdateState
 import com.example.paytrack.data.BiometricAvailability
 import com.example.paytrack.data.PayCycleDateHelper
 import com.example.paytrack.data.PayrollCalculator
@@ -82,11 +79,8 @@ fun ConfigTab(
     onOpenBiometricSettings: () -> Unit,
     autoSyncBdHolidays: Boolean,
     holidaySyncStatus: String,
-    updateState: AppUpdateState,
     onToggleAutoSyncBdHolidays: (Boolean) -> Unit,
     onForceSyncHolidays: () -> Unit,
-    onCheckForUpdateNow: () -> Unit,
-    onOpenUpdateDialog: () -> Unit,
     onSaveConfig: (PayrollConfigEntity) -> Unit,
     onScheduleSalaryChange: (
         year: Int,
@@ -132,7 +126,6 @@ fun ConfigTab(
     var absentRule by remember { mutableStateOf(config.absentRule) }
     var taxPercentText by remember { mutableStateOf(formatPlain(config.taxPercent)) }
     var fixedDeductionText by remember { mutableStateOf(formatPlain(config.fixedDeduction)) }
-    var autoCheckUpdates by remember { mutableStateOf(config.autoCheckUpdates) }
 
     var showMoreSettings by remember { mutableStateOf(false) }
     var showSalaryChangeDialog by remember { mutableStateOf(false) }
@@ -161,7 +154,6 @@ fun ConfigTab(
         absentRule = config.absentRule
         taxPercentText = formatPlain(config.taxPercent)
         fixedDeductionText = formatPlain(config.fixedDeduction)
-        autoCheckUpdates = config.autoCheckUpdates
     }
 
     val liveBasic = basicText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
@@ -581,7 +573,7 @@ fun ConfigTab(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Templates, holidays, optional deductions & app updates",
+                                text = "Templates, holidays & optional deductions",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -759,70 +751,6 @@ fun ConfigTab(
 
                         HorizontalDivider()
 
-                        // App Updates
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "App Updates (v${BuildConfig.VERSION_NAME})",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                val updateText = when (updateState) {
-                                    is AppUpdateState.Idle -> "Auto-check when online"
-                                    is AppUpdateState.Checking -> "Checking..."
-                                    is AppUpdateState.UpToDate -> "Up to date"
-                                    is AppUpdateState.UpdateAvailable -> "New update: ${updateState.release.tagName}"
-                                    is AppUpdateState.Downloading -> "Downloading (${updateState.progressPercent}%)"
-                                    is AppUpdateState.ReadyToInstall -> "Ready to install ${updateState.release.tagName}"
-                                    is AppUpdateState.Error -> updateState.message
-                                }
-                                Text(
-                                    text = updateText,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Switch(
-                                checked = autoCheckUpdates,
-                                onCheckedChange = { autoCheckUpdates = it },
-                                modifier = Modifier.testTag("config_auto_update_switch")
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedButton(
-                                onClick = onCheckForUpdateNow,
-                                enabled = updateState !is AppUpdateState.Checking && updateState !is AppUpdateState.Downloading,
-                                modifier = Modifier.weight(1f).testTag("config_check_update_button")
-                            ) {
-                                if (updateState is AppUpdateState.Checking) {
-                                    CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
-                                } else {
-                                    Icon(Icons.Default.SystemUpdate, contentDescription = "Check Updates", modifier = Modifier.size(16.dp))
-                                }
-                                Text("Check Updates", modifier = Modifier.padding(start = 6.dp))
-                            }
-                            if (updateState is AppUpdateState.UpdateAvailable ||
-                                updateState is AppUpdateState.Downloading ||
-                                updateState is AppUpdateState.ReadyToInstall
-                            ) {
-                                Button(
-                                    onClick = onOpenUpdateDialog,
-                                    modifier = Modifier.testTag("config_open_update_dialog_button")
-                                ) {
-                                    Text("Install")
-                                }
-                            }
-                        }
-
-                        HorizontalDivider()
-
                         OutlinedButton(
                             onClick = { showClearDialog = true },
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
@@ -844,10 +772,10 @@ fun ConfigTab(
         // Primary Save Button
         Button(
             onClick = {
-                val safeCycleStart = (cycleStartDayText.toIntOrNull() ?: 26).coerceIn(1, 28)
+                val safeCycleStart = (cycleStartDayText.toIntOrNull() ?: 1).coerceIn(1, 28)
                 val updated = PayrollConfigEntity(
                     id = 1,
-                    companyName = companyName.trim().ifEmpty { "My Company" },
+                    companyName = companyName.trim(),
                     employeeName = employeeName.trim(),
                     employeeId = employeeId.trim(),
                     designation = designation.trim(),
@@ -869,7 +797,7 @@ fun ConfigTab(
                     taxPercent = taxPercentText.toDoubleOrNull()?.coerceIn(0.0, 60.0) ?: 0.0,
                     fixedDeduction = fixedDeductionText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0,
                     githubRepo = BuildConfig.GITHUB_RELEASE_REPO,
-                    autoCheckUpdates = autoCheckUpdates
+                    autoCheckUpdates = config.autoCheckUpdates
                 )
                 onSaveConfig(updated)
             },

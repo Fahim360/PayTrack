@@ -1,5 +1,9 @@
 package com.example.paytrack.ui
 
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -15,20 +19,29 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -40,20 +53,30 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
+import com.example.paytrack.BuildConfig
+import com.example.paytrack.R
+import com.example.paytrack.data.AppUpdateState
 import com.example.paytrack.data.CloudAttendanceDay
 import com.example.paytrack.data.CloudPayrollConfig
 import com.example.paytrack.data.CloudPayslip
+import com.example.paytrack.data.CloudSalaryRevision
 import com.example.paytrack.data.PayrollConfigEntity
 import com.example.paytrack.ui.theme.JetBrainsMono
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+private const val PAYTRACK_WEB_URL = "https://mrfay0.github.io/PayTrack-Web/"
 
 @Composable
 fun BackupRestoreTab(
@@ -62,10 +85,19 @@ fun BackupRestoreTab(
     syncUiState: SyncUiState,
     localPayslipCount: Int,
     localAttendanceCount: Int,
+    localRevisionCount: Int,
     cloudConfigState: UiState<CloudPayrollConfig?>,
     cloudPayslipsState: UiState<List<CloudPayslip>>,
     cloudAttendanceState: UiState<List<CloudAttendanceDay>>,
+    cloudRevisionsState: UiState<List<CloudSalaryRevision>>,
     backupStatusMessage: String?,
+    updateState: AppUpdateState,
+    autoCheckUpdates: Boolean,
+    onToggleAutoCheckUpdates: (Boolean) -> Unit,
+    onCheckForUpdateNow: () -> Unit,
+    onOpenUpdateDialog: () -> Unit,
+    onExportJson: suspend () -> String,
+    onImportJson: (String) -> Unit,
     onAuthSuccess: () -> Unit,
     onBackupNow: () -> Unit,
     onRestoreNow: () -> Unit,
@@ -77,6 +109,49 @@ fun BackupRestoreTab(
     val credentialManager = remember(context) { CredentialManager.create(context) }
     val currentUser = if (isSignedIn) Firebase.auth.currentUser else null
     var authError by remember { mutableStateOf<String?>(null) }
+    var jsonTransferMessage by remember { mutableStateOf<String?>(null) }
+
+    val exportDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    val json = onExportJson()
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(json.toByteArray(Charsets.UTF_8))
+                        }
+                    }
+                    jsonTransferMessage = "Exported PayTrack JSON backup successfully."
+                } catch (e: Exception) {
+                    jsonTransferMessage = "Export failed: ${e.localizedMessage ?: "unable to write file"}"
+                }
+            }
+        }
+    }
+
+    val importDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    val text = withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                    }
+                    if (!text.isNullOrBlank()) {
+                        jsonTransferMessage = null
+                        onImportJson(text)
+                    } else {
+                        jsonTransferMessage = "Selected file is empty."
+                    }
+                } catch (e: Exception) {
+                    jsonTransferMessage = "Import failed: ${e.localizedMessage ?: "unable to read file"}"
+                }
+            }
+        }
+    }
 
     Column(
         modifier = modifier
@@ -86,6 +161,7 @@ fun BackupRestoreTab(
             .testTag("backup_restore_tab"),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // 1. Account & Live Cloud Sync
         if (currentUser == null) {
             Card(
                 shape = RoundedCornerShape(20.dp),
@@ -112,15 +188,11 @@ fun BackupRestoreTab(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Your payslips, salary settings, and calendar are cached locally in Room so the app loads instantly offline. Sign in with Google to enable automatic background cloud sync.",
+                        text = "Your payslips, salary settings, raises, and calendar are cached locally so the app opens instantly offline. Sign in with Google to sync automatically with PayTrack Web.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center
                     )
-
-                    HorizontalDivider()
-                    StatusMetricRow("Cached Locally", "$localPayslipCount months • $localAttendanceCount days")
-                    Spacer(modifier = Modifier.height(4.dp))
 
                     GoogleSignInButton(
                         onAuthSuccess = {
@@ -191,7 +263,7 @@ fun BackupRestoreTab(
                             contentDescription = "Sign Out"
                         )
                         Text(
-                            text = "Sign Out (Keep Local Cache)",
+                            text = "Sign Out",
                             modifier = Modifier.padding(start = 8.dp)
                         )
                     }
@@ -210,34 +282,28 @@ fun BackupRestoreTab(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     val (syncIcon, syncLabel) = when (syncUiState) {
-                        is SyncUiState.Syncing -> Icons.Default.CloudSync to "Syncing in background..."
+                        is SyncUiState.Syncing -> Icons.Default.CloudSync to "Syncing with Cloud & Web..."
                         is SyncUiState.OfflineCached -> {
-                            val suffix = if (syncUiState.hasPendingChanges) " • Pending sync" else ""
+                            val suffix = if (syncUiState.hasPendingChanges) " · Pending sync" else ""
                             Icons.Default.CloudOff to "Offline (cached locally$suffix)"
                         }
                         is SyncUiState.PendingSync -> Icons.Default.CloudSync to "Changes queued for sync"
                         is SyncUiState.Synced -> {
                             val timeLabel = if (syncUiState.lastSyncedAtMillis > 0L) {
-                                " • ${formatSyncTime(syncUiState.lastSyncedAtMillis)}"
+                                " · ${formatSyncTime(syncUiState.lastSyncedAtMillis)}"
                             } else {
                                 ""
                             }
-                            Icons.Default.CloudDone to "Auto-synced$timeLabel"
+                            Icons.Default.CloudDone to "Synced with PayTrack Web$timeLabel"
                         }
                         is SyncUiState.LocalOnly -> Icons.Default.CloudOff to "Local only"
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Auto-Sync & Backup",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
+                    Text(
+                        text = "Live Cloud & Web Sync",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
+                    )
 
                     Surface(
                         color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
@@ -265,40 +331,47 @@ fun BackupRestoreTab(
                     }
 
                     Text(
-                        text = "Changes save instantly to this phone and sync automatically to Firestore whenever you are online.",
+                        text = "Config, payslips, calendar logs, and salary raises sync two-way in real time between Android and PayTrack Web using the same Google login.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
                     HorizontalDivider()
 
-                    StatusMetricRow("Local Room Cache", "$localPayslipCount months • $localAttendanceCount days")
-
                     val cloudPayslipSummary = when (cloudPayslipsState) {
-                        is UiState.Loading -> "Checking..."
-                        is UiState.Success -> "${cloudPayslipsState.data.size} months"
+                        is UiState.Loading -> "..."
+                        is UiState.Success -> "${cloudPayslipsState.data.size} mo"
                         is UiState.Error -> "Offline"
                     }
                     val cloudAttendanceSummary = when (cloudAttendanceState) {
-                        is UiState.Loading -> "Checking..."
-                        is UiState.Success -> "${cloudAttendanceState.data.size} days"
+                        is UiState.Loading -> "..."
+                        is UiState.Success -> "${cloudAttendanceState.data.size} d"
+                        is UiState.Error -> "Offline"
+                    }
+                    val cloudRevisionSummary = when (cloudRevisionsState) {
+                        is UiState.Loading -> "..."
+                        is UiState.Success -> "${cloudRevisionsState.data.size} rev"
                         is UiState.Error -> "Offline"
                     }
                     val cloudConfigSummary = when (cloudConfigState) {
                         is UiState.Loading -> "Checking..."
-                        is UiState.Success -> if (cloudConfigState.data != null) "Saved" else "Not backed up"
+                        is UiState.Success -> if (cloudConfigState.data != null) "Synced" else "Not backed up"
                         is UiState.Error -> "Offline"
                     }
 
                     StatusMetricRow("Cloud Config", cloudConfigSummary, accent = true)
-                    StatusMetricRow("Cloud Records", "$cloudPayslipSummary • $cloudAttendanceSummary", accent = true)
+                    StatusMetricRow(
+                        "Cloud Records",
+                        "$cloudPayslipSummary · $cloudAttendanceSummary · $cloudRevisionSummary",
+                        accent = true
+                    )
 
                     if (!backupStatusMessage.isNullOrBlank()) {
                         Text(
                             text = backupStatusMessage,
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.tertiary
+                            color = MaterialTheme.colorScheme.primary
                         )
                     }
 
@@ -344,6 +417,306 @@ fun BackupRestoreTab(
                     }
                 }
             }
+        }
+
+        // 2. Offline Device Storage (Portable JSON Backup — 100% compatible with PayTrack Web)
+        Card(
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("offline_device_storage_card")
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Storage,
+                        contentDescription = "Offline Device Storage",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Offline Device Storage",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Portable JSON backup compatible with PayTrack Web",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    StorageCountPill("Payslips", localPayslipCount, Modifier.weight(1f))
+                    StorageCountPill("Calendar Days", localAttendanceCount, Modifier.weight(1f))
+                    StorageCountPill("Salary Raises", localRevisionCount, Modifier.weight(1f))
+                }
+
+                if (!jsonTransferMessage.isNullOrBlank()) {
+                    Text(
+                        text = jsonTransferMessage!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+                            exportDocumentLauncher.launch("paytrack-backup-$today.json")
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("export_json_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Download,
+                            contentDescription = stringResource(R.string.export_json),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.export_json),
+                            modifier = Modifier.padding(start = 6.dp)
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            importDocumentLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("import_json_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.UploadFile,
+                            contentDescription = stringResource(R.string.import_json),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.import_json),
+                            modifier = Modifier.padding(start = 6.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // 3. App Updates (moved from Config tab to Cloud tab)
+        Card(
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("cloud_app_updates_card")
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.SystemUpdate,
+                            contentDescription = stringResource(R.string.app_updates_title),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Column {
+                            Text(
+                                text = "${stringResource(R.string.app_updates_title)} (v${BuildConfig.VERSION_NAME})",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            val updateText = when (updateState) {
+                                is AppUpdateState.Idle -> "Auto-check when online"
+                                is AppUpdateState.Checking -> "Checking..."
+                                is AppUpdateState.UpToDate -> "Up to date"
+                                is AppUpdateState.UpdateAvailable -> "New update: ${updateState.release.tagName}"
+                                is AppUpdateState.Downloading -> "Downloading (${updateState.progressPercent}%)"
+                                is AppUpdateState.ReadyToInstall -> "Ready to install ${updateState.release.tagName}"
+                                is AppUpdateState.Error -> updateState.message
+                            }
+                            Text(
+                                text = updateText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = autoCheckUpdates,
+                        onCheckedChange = onToggleAutoCheckUpdates,
+                        modifier = Modifier.testTag("cloud_auto_update_switch")
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onCheckForUpdateNow,
+                        enabled = updateState !is AppUpdateState.Checking && updateState !is AppUpdateState.Downloading,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("cloud_check_update_button")
+                    ) {
+                        if (updateState is AppUpdateState.Checking) {
+                            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.SystemUpdate,
+                                contentDescription = "Check Updates",
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        Text("Check Updates", modifier = Modifier.padding(start = 6.dp))
+                    }
+                    if (updateState is AppUpdateState.UpdateAvailable ||
+                        updateState is AppUpdateState.Downloading ||
+                        updateState is AppUpdateState.ReadyToInstall
+                    ) {
+                        Button(
+                            onClick = onOpenUpdateDialog,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("cloud_open_update_dialog_button")
+                        ) {
+                            Text("Install")
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. PayTrack Web Companion card (works on iPhone, iPad, and Desktop browsers)
+        Card(
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("paytrack_web_companion_card")
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Language,
+                        contentDescription = stringResource(R.string.web_companion_title),
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.web_companion_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = stringResource(R.string.web_companion_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                FilledTonalButton(
+                    onClick = {
+                        try {
+                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(PAYTRACK_WEB_URL))
+                            context.startActivity(intent)
+                        } catch (_: Exception) {
+                            // Ignore if no browser is installed
+                        }
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("open_paytrack_web_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                        contentDescription = stringResource(R.string.open_paytrack_web)
+                    )
+                    Text(
+                        text = stringResource(R.string.open_paytrack_web),
+                        modifier = Modifier.padding(start = 8.dp)
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+    }
+}
+
+@Composable
+private fun StorageCountPill(
+    label: String,
+    count: Int,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        shape = RoundedCornerShape(12.dp),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = count.toString(),
+                fontFamily = JetBrainsMono,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
         }
     }
 }

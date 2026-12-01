@@ -86,6 +86,9 @@ interface PayslipDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSalaryRevision(revision: SalaryRevisionEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllSalaryRevisions(revisions: List<SalaryRevisionEntity>)
+
     @Query("DELETE FROM salary_revisions WHERE effectiveMonthOrder = :monthOrder")
     suspend fun deleteSalaryRevision(monthOrder: Int)
 
@@ -112,4 +115,16 @@ interface PayslipDao {
 
     @Query("DELETE FROM pending_deleted_payslips")
     suspend fun clearPendingDeletedPayslips()
+
+    @Query("SELECT * FROM pending_deleted_revisions")
+    suspend fun getPendingDeletedRevisionsOnce(): List<PendingDeletedRevisionEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPendingDeletedRevision(item: PendingDeletedRevisionEntity)
+
+    @Query("DELETE FROM pending_deleted_revisions WHERE effectiveMonthOrder = :effectiveMonthOrder")
+    suspend fun removePendingDeletedRevision(effectiveMonthOrder: Int)
+
+    @Query("DELETE FROM pending_deleted_revisions")
+    suspend fun clearPendingDeletedRevisions()
 }

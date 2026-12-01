@@ -7,4 +7,11 @@
     <string name="sign_in_with_google">Continue with Google</string>
     <string name="auth_tagline">Personal Payroll, Attendance &amp; Cloud Sync</string>
     <string name="auth_description">Configure your company salary structure, track unlimited pay cycles with automatic Bangladesh Govt holiday sync, and back up securely to the cloud.</string>
+    <string name="web_companion_title">PayTrack Web (iPhone &amp; Desktop)</string>
+    <string name="web_companion_subtitle">Sign in with the same Google account on PayTrack Web to keep your login, settings, payslips, calendar, and raises synced in real time.</string>
+    <string name="open_paytrack_web">Open PayTrack Web</string>
+    <string name="offline_mode_banner">Offline mode · All changes are saved locally on this device</string>
+    <string name="export_json">Export JSON</string>
+    <string name="import_json">Import JSON</string>
+    <string name="app_updates_title">App Updates</string>
 </resources>

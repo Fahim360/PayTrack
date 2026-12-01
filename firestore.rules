@@ -101,6 +101,23 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidSalaryRevision(data, userId) {
+      return data.userId is string && data.userId == userId && data.userId.size() <= 128 &&
+             data.effectiveMonthOrder is int && data.effectiveMonthOrder >= 200001 && data.effectiveMonthOrder <= 210012 &&
+             data.effectiveLabel is string && data.effectiveLabel.size() >= 1 && data.effectiveLabel.size() <= 60 &&
+             data.basicSalary is number && data.basicSalary >= 0 &&
+             data.houseRent is number && data.houseRent >= 0 &&
+             data.medicalAllowance is number && data.medicalAllowance >= 0 &&
+             data.otherFixedAllowance is number && data.otherFixedAllowance >= 0 &&
+             data.otDivisor is number && data.otDivisor >= 0 &&
+             data.customOtRate is number && data.customOtRate >= 0 &&
+             data.transportRate is number && data.transportRate >= 0 &&
+             data.foodRate is number && data.foodRate >= 0 &&
+             data.note is string && data.note.size() <= 200 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     match /users/{userId}/config/{configId} {
       allow get: if isOwner(userId) && isValidId(configId);
       allow list: if isOwner(userId);
@@ -237,6 +254,41 @@ service cloud.firestore {
                        ]);
 
       allow delete: if isOwner(userId) && isValidId(transactionId);
+    }
+
+    match /users/{userId}/salary_revisions/{revisionId} {
+      allow get: if isOwner(userId) && isValidId(revisionId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(revisionId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'effectiveMonthOrder', 'effectiveLabel',
+                         'basicSalary', 'houseRent', 'medicalAllowance', 'otherFixedAllowance',
+                         'otDivisor', 'customOtRate', 'transportRate', 'foodRate',
+                         'note', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'effectiveMonthOrder', 'effectiveLabel',
+                         'basicSalary', 'houseRent', 'medicalAllowance', 'otherFixedAllowance',
+                         'otDivisor', 'customOtRate', 'transportRate', 'foodRate',
+                         'note', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidSalaryRevision(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(revisionId) &&
+                       isValidSalaryRevision(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().effectiveMonthOrder == existing().effectiveMonthOrder &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'effectiveLabel', 'basicSalary', 'houseRent', 'medicalAllowance',
+                         'otherFixedAllowance', 'otDivisor', 'customOtRate',
+                         'transportRate', 'foodRate', 'note', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(revisionId);
     }
   }
 }

@@ -161,6 +161,43 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "CloudSalaryRevision": {
+      "title": "CloudSalaryRevision",
+      "description": "An effective-date salary change or increment synced between Android and PayTrack Web.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "effectiveMonthOrder": { "type": "integer", "description": "Numeric YYYYMM month when the new salary takes effect" },
+        "effectiveLabel": { "type": "string", "description": "Human-readable effective month label e.g. December 2026" },
+        "basicSalary": { "type": "number", "description": "New monthly basic salary" },
+        "houseRent": { "type": "number", "description": "New monthly house rent allowance" },
+        "medicalAllowance": { "type": "number", "description": "New monthly medical allowance" },
+        "otherFixedAllowance": { "type": "number", "description": "New monthly other fixed allowance" },
+        "otDivisor": { "type": "number", "description": "OT divisor (0 if custom OT rate)" },
+        "customOtRate": { "type": "number", "description": "Custom hourly OT rate" },
+        "transportRate": { "type": "number", "description": "Transport allowance rate" },
+        "foodRate": { "type": "number", "description": "Food allowance rate" },
+        "note": { "type": "string", "description": "Optional reason or note for the salary change" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update" }
+      },
+      "required": [
+        "userId",
+        "effectiveMonthOrder",
+        "effectiveLabel",
+        "basicSalary",
+        "houseRent",
+        "medicalAllowance",
+        "otherFixedAllowance",
+        "otDivisor",
+        "customOtRate",
+        "transportRate",
+        "foodRate",
+        "note",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -179,6 +216,10 @@
     "/users/{userId}/transactions/{transactionId}": {
       "schema": { "$ref": "#/entities/CloudTransaction" },
       "description": "Per-user spending transactions with automated AI categorization labels."
+    },
+    "/users/{userId}/salary_revisions/{revisionId}": {
+      "schema": { "$ref": "#/entities/CloudSalaryRevision" },
+      "description": "Per-user scheduled effective-date salary raises synced between Android and Web."
     }
   }
 }

@@ -13,6 +13,7 @@ import com.example.paytrack.data.CloudAttendanceDay
 import com.example.paytrack.data.CloudBackupRepository
 import com.example.paytrack.data.CloudPayrollConfig
 import com.example.paytrack.data.CloudPayslip
+import com.example.paytrack.data.CloudSalaryRevision
 import com.example.paytrack.data.CyclePayrollBreakdown
 import com.example.paytrack.data.GitHubReleaseInfo
 import com.example.paytrack.data.GitHubUpdateManager
@@ -20,6 +21,7 @@ import com.example.paytrack.data.GovtHoliday
 import com.example.paytrack.data.NetworkMonitor
 import com.example.paytrack.data.PayCycleDateHelper
 import com.example.paytrack.data.PayCycleInfo
+import com.example.paytrack.data.PayTrackJsonBackup
 import com.example.paytrack.data.PayrollCalculator
 import com.example.paytrack.data.PayrollConfigEntity
 import com.example.paytrack.data.PayslipEntity
@@ -208,6 +210,30 @@ class PayslipViewModel(
             initialValue = if (initialUserId == null) UiState.Success(emptyList()) else UiState.Loading
         )
 
+    val cloudSalaryRevisionsState: StateFlow<UiState<List<CloudSalaryRevision>>> = activeUserId
+        .flatMapLatest { uid ->
+            if (uid.isNullOrBlank()) {
+                flowOf(UiState.Success(emptyList()))
+            } else {
+                cloudRepositoryProvider().observeCloudSalaryRevisions(uid)
+                    .map<List<CloudSalaryRevision>, UiState<List<CloudSalaryRevision>>> { UiState.Success(it) }
+                    .catch { error ->
+                        val firestoreError = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (firestoreError == null && error is CancellationException) throw error
+                        val rootError = firestoreError ?: error
+                        Log.w(TAG, "Error observing cloud salary revisions", rootError)
+                        emit(UiState.Error(rootError.message ?: "Offline or sync error"))
+                    }
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = if (initialUserId == null) UiState.Success(emptyList()) else UiState.Loading
+        )
+
     private val _updateState = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
     val updateState: StateFlow<AppUpdateState> = _updateState.asStateFlow()
 
@@ -244,6 +270,7 @@ class PayslipViewModel(
             repository.initializeIfFirstLaunch(initialDisplayName)
         }
         startBackgroundSyncObserver()
+        startLiveWebSyncListener()
         // Defer optional online holiday refresh so app startup has zero network delay
         viewModelScope.launch {
             delay(1800L)
@@ -253,9 +280,16 @@ class PayslipViewModel(
         }
     }
 
+    private data class LiveCloudBundle(
+        val config: CloudPayrollConfig?,
+        val payslips: List<CloudPayslip>,
+        val attendanceDays: List<CloudAttendanceDay>,
+        val salaryRevisions: List<CloudSalaryRevision>
+    )
+
     /**
-     * Automatically syncs Room local cache with Firestore in the background whenever the user
-     * is signed in and has an active internet connection.
+     * Automatically pushes pending Room edits to Firestore and pulls initial cloud state
+     * whenever the user is signed in and online.
      */
     private fun startBackgroundSyncObserver() {
         viewModelScope.launch {
@@ -267,6 +301,67 @@ class PayslipViewModel(
                     scheduleDebouncedBackgroundPush(uid)
                 } else if (meta.lastSyncedUserId != uid) {
                     pullCloudCacheInBackground(uid)
+                }
+            }
+        }
+    }
+
+    /**
+     * Listens to live Firestore snapshots while signed in & online so changes made on
+     * PayTrack-Web (or another device) immediately update Android's local Room cache
+     * without triggering write-back echo loops.
+     */
+    private fun startLiveWebSyncListener() {
+        val cloudBundleFlow = combine(
+            cloudConfigState,
+            cloudPayslipsState,
+            cloudAttendanceState,
+            cloudSalaryRevisionsState
+        ) { cfgState, slipsState, daysState, revState ->
+            if (cfgState is UiState.Success &&
+                slipsState is UiState.Success &&
+                daysState is UiState.Success &&
+                revState is UiState.Success
+            ) {
+                LiveCloudBundle(
+                    config = cfgState.data,
+                    payslips = slipsState.data,
+                    attendanceDays = daysState.data,
+                    salaryRevisions = revState.data
+                )
+            } else {
+                null
+            }
+        }
+
+        viewModelScope.launch {
+            combine(activeUserId, isOnline, cloudBundleFlow) { uid, online, bundle ->
+                Triple(uid, online, bundle)
+            }.collect { (uid, online, bundle) ->
+                if (uid.isNullOrBlank() || !online || bundle == null) return@collect
+                if (isSyncingNow.value) return@collect
+
+                syncMutex.withLock {
+                    if (!isOnline.value || activeUserId.value != uid || isSyncingNow.value) return@withLock
+                    val meta = repository.getSyncMetadataOnce()
+                    if (meta.hasPendingChanges) return@withLock
+
+                    val hasRemoteData = bundle.config != null ||
+                        bundle.payslips.isNotEmpty() ||
+                        bundle.attendanceDays.isNotEmpty() ||
+                        bundle.salaryRevisions.isNotEmpty()
+                    if (!hasRemoteData) return@withLock
+
+                    val changed = repository.mergeCloudCacheIntoLocal(
+                        cloudConfig = bundle.config,
+                        cloudSlips = bundle.payslips,
+                        cloudDays = bundle.attendanceDays,
+                        cloudRevisions = bundle.salaryRevisions,
+                        reconcileRemoteDeletions = meta.lastSyncedUserId == uid && bundle.config != null
+                    )
+                    if (changed || meta.lastSyncedUserId != uid) {
+                        repository.markSynced(uid)
+                    }
                 }
             }
         }
@@ -292,15 +387,21 @@ class PayslipViewModel(
                 result.onSuccess { snapshot ->
                     val hasCloudData = snapshot.config != null ||
                         snapshot.payslips.isNotEmpty() ||
-                        snapshot.attendanceDays.isNotEmpty()
+                        snapshot.attendanceDays.isNotEmpty() ||
+                        snapshot.salaryRevisions.isNotEmpty()
                     if (hasCloudData) {
                         repository.mergeCloudCacheIntoLocal(
                             cloudConfig = snapshot.config,
                             cloudSlips = snapshot.payslips,
-                            cloudDays = snapshot.attendanceDays
+                            cloudDays = snapshot.attendanceDays,
+                            cloudRevisions = snapshot.salaryRevisions,
+                            reconcileRemoteDeletions = false
                         )
+                        repository.markSynced(uid)
+                    } else {
+                        // Brand-new cloud account: upload local Room cache so PayTrack-Web sees it immediately
+                        pushLocalCacheLocked(uid = uid, userInitiated = false)
                     }
-                    repository.markSynced(uid)
                 }
             } finally {
                 isSyncingNow.value = false
@@ -322,60 +423,144 @@ class PayslipViewModel(
             if (activeUserId.value != uid) return
 
             isSyncingNow.value = true
-            if (userInitiated) {
-                _backupStatusMessage.value = "Syncing local cache with Cloud..."
-            }
             try {
-                val cloudRepo = cloudRepositoryProvider()
-                val currentConfig = repository.getPayrollConfigOnce()
-                val currentPayslips = repository.getAllPayslipsOnce()
-                val currentDays = repository.getAllAttendanceDaysOnce()
-                val pendingDeletes = repository.getPendingDeletedMonthOrdersOnce()
-
-                val configResult = cloudRepo.backupConfigToCloud(uid, currentConfig)
-                val slipsResult = cloudRepo.backupPayslipsToCloud(uid, currentPayslips)
-                val daysResult = cloudRepo.backupAttendanceDaysToCloud(uid, currentDays)
-
-                var allDeletesSucceeded = true
-                for (deletedMonth in pendingDeletes) {
-                    val delRes = cloudRepo.deletePayslipFromCloud(uid, deletedMonth)
-                    if (delRes.isSuccess) {
-                        repository.clearPendingDeletedMonthOrder(deletedMonth)
-                    } else {
-                        allDeletesSucceeded = false
-                    }
-                }
-
-                if (configResult.isSuccess && slipsResult.isSuccess && daysResult.isSuccess && allDeletesSucceeded) {
-                    repository.markSynced(uid)
-                    if (userInitiated) {
-                        _backupStatusMessage.value =
-                            "Synced ${slipsResult.getOrDefault(0)} payslips & ${daysResult.getOrDefault(0)} calendar days to Cloud!"
-                    }
-                } else {
-                    val err = configResult.exceptionOrNull()?.message
-                        ?: slipsResult.exceptionOrNull()?.message
-                        ?: daysResult.exceptionOrNull()?.message
-                        ?: "Check your internet connection"
-                    Log.w(TAG, "Background sync incomplete: $err")
-                    if (userInitiated) {
-                        _backupStatusMessage.value = "Sync failed: $err"
-                    }
-                }
+                pushLocalCacheLocked(uid = uid, userInitiated = userInitiated)
             } finally {
                 isSyncingNow.value = false
             }
         }
     }
 
+    private suspend fun pushLocalCacheLocked(
+        uid: String,
+        userInitiated: Boolean
+    ) {
+        if (userInitiated) {
+            _backupStatusMessage.value = "Syncing local cache with Cloud & PayTrack Web..."
+        }
+        val cloudRepo = cloudRepositoryProvider()
+        val currentConfig = repository.getPayrollConfigOnce()
+        val currentPayslips = repository.getAllPayslipsOnce()
+        val currentDays = repository.getAllAttendanceDaysOnce()
+        val currentRevisions = repository.getAllSalaryRevisionsOnce()
+        val pendingDeletes = repository.getPendingDeletedMonthOrdersOnce()
+        val pendingRevisionDeletes = repository.getPendingDeletedRevisionOrdersOnce()
+
+        val configResult = cloudRepo.backupConfigToCloud(uid, currentConfig)
+        val slipsResult = cloudRepo.backupPayslipsToCloud(uid, currentPayslips)
+        val daysResult = cloudRepo.backupAttendanceDaysToCloud(uid, currentDays)
+        val revisionsResult = cloudRepo.backupSalaryRevisionsToCloud(uid, currentRevisions)
+
+        var allDeletesSucceeded = true
+        for (deletedMonth in pendingDeletes) {
+            val delRes = cloudRepo.deletePayslipFromCloud(uid, deletedMonth)
+            if (delRes.isSuccess) {
+                repository.clearPendingDeletedMonthOrder(deletedMonth)
+            } else {
+                allDeletesSucceeded = false
+            }
+        }
+        for (deletedRevOrder in pendingRevisionDeletes) {
+            val delRes = cloudRepo.deleteSalaryRevisionFromCloud(uid, deletedRevOrder)
+            if (delRes.isSuccess) {
+                repository.clearPendingDeletedRevisionOrder(deletedRevOrder)
+            } else {
+                allDeletesSucceeded = false
+            }
+        }
+
+        if (configResult.isSuccess &&
+            slipsResult.isSuccess &&
+            daysResult.isSuccess &&
+            revisionsResult.isSuccess &&
+            allDeletesSucceeded
+        ) {
+            repository.markSynced(uid)
+            if (userInitiated) {
+                val slipsCount = slipsResult.getOrDefault(0)
+                val daysCount = daysResult.getOrDefault(0)
+                val revCount = revisionsResult.getOrDefault(0)
+                _backupStatusMessage.value =
+                    "Synced $slipsCount payslips, $daysCount calendar days & $revCount raises with Cloud & Web!"
+            }
+        } else {
+            val err = configResult.exceptionOrNull()?.message
+                ?: slipsResult.exceptionOrNull()?.message
+                ?: daysResult.exceptionOrNull()?.message
+                ?: revisionsResult.exceptionOrNull()?.message
+                ?: "Check your internet connection"
+            Log.w(TAG, "Background sync incomplete: $err")
+            if (userInitiated) {
+                _backupStatusMessage.value = "Sync failed: $err"
+            }
+        }
+    }
+
     fun onAuthUserChanged(userId: String?, displayName: String) {
-        activeUserId.value = userId
-        if (userId != null && displayName.isNotBlank()) {
-            viewModelScope.launch {
-                val cfg = repository.getPayrollConfigOnce()
-                if (cfg.employeeName.isBlank() || cfg.employeeName == "Employee") {
-                    repository.savePayrollConfig(cfg.copy(employeeName = displayName), markDirty = false)
+        if (userId == null) {
+            activeUserId.value = null
+            return
+        }
+        viewModelScope.launch {
+            syncMutex.withLock {
+                val meta = repository.getSyncMetadataOnce()
+                if (meta.lastSyncedUserId.isNotBlank() && meta.lastSyncedUserId != userId) {
+                    repository.resetForAccountSwitch(displayName)
+                } else if (displayName.isNotBlank()) {
+                    val cfg = repository.getPayrollConfigOnce()
+                    if (cfg.employeeName.isBlank() || cfg.employeeName == "Employee") {
+                        repository.savePayrollConfig(cfg.copy(employeeName = displayName), markDirty = false)
+                    }
                 }
+            }
+            activeUserId.value = userId
+        }
+    }
+
+    fun setAutoCheckUpdates(enabled: Boolean) {
+        viewModelScope.launch {
+            val current = repository.getPayrollConfigOnce()
+            repository.savePayrollConfig(current.copy(autoCheckUpdates = enabled), markDirty = false)
+        }
+    }
+
+    suspend fun buildExportBackupJson(): String {
+        val currentConfig = repository.getPayrollConfigOnce()
+        val currentPayslips = repository.getAllPayslipsOnce()
+        val currentDays = repository.getAllAttendanceDaysOnce()
+        val currentRevisions = repository.getAllSalaryRevisionsOnce()
+        return PayTrackJsonBackup.exportToJson(
+            config = currentConfig,
+            payslips = currentPayslips,
+            attendanceDays = currentDays,
+            revisions = currentRevisions
+        )
+    }
+
+    fun importBackupJson(jsonText: String) {
+        viewModelScope.launch {
+            try {
+                val currentConfig = repository.getPayrollConfigOnce()
+                val bundle = PayTrackJsonBackup.parseFromJson(jsonText, currentConfig)
+                if (bundle.config == null &&
+                    bundle.payslips.isEmpty() &&
+                    bundle.attendanceDays.isEmpty() &&
+                    bundle.revisions.isEmpty()
+                ) {
+                    val msg = "No PayTrack data found in selected JSON file."
+                    _backupStatusMessage.value = msg
+                    _snackbarMessage.value = msg
+                    return@launch
+                }
+                repository.applyImportedBackup(bundle)
+                val msg = "Imported ${bundle.payslips.size} payslips, ${bundle.attendanceDays.size} days & ${bundle.revisions.size} raises"
+                _backupStatusMessage.value = msg
+                _snackbarMessage.value = msg
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to import JSON backup", e)
+                val msg = "Invalid backup file: ${e.localizedMessage ?: "could not parse JSON"}"
+                _backupStatusMessage.value = msg
+                _snackbarMessage.value = msg
             }
         }
     }
@@ -811,12 +996,19 @@ class PayslipViewModel(
                     val result = cloudRepositoryProvider().fetchCloudSnapshotOnce(uid)
                     result.fold(
                         onSuccess = { snapshot ->
-                            if (snapshot.config == null && snapshot.payslips.isEmpty() && snapshot.attendanceDays.isEmpty()) {
+                            if (snapshot.config == null &&
+                                snapshot.payslips.isEmpty() &&
+                                snapshot.attendanceDays.isEmpty() &&
+                                snapshot.salaryRevisions.isEmpty()
+                            ) {
                                 _backupStatusMessage.value = "No cloud backup found yet. Tap 'Sync Now' first."
                                 return@fold
                             }
                             if (snapshot.config != null) {
                                 repository.restoreConfigFromCloud(snapshot.config)
+                            }
+                            if (snapshot.salaryRevisions.isNotEmpty()) {
+                                repository.replaceSalaryRevisionsFromCloud(snapshot.salaryRevisions)
                             }
                             val activeConfig = repository.getPayrollConfigOnce()
                             if (snapshot.payslips.isNotEmpty()) {
@@ -828,7 +1020,7 @@ class PayslipViewModel(
                             repository.markSynced(uid)
                             val cfgLabel = if (snapshot.config != null) "config, " else ""
                             _backupStatusMessage.value =
-                                "Restored ${cfgLabel}${snapshot.payslips.size} payslips & ${snapshot.attendanceDays.size} calendar days!"
+                                "Restored ${cfgLabel}${snapshot.payslips.size} payslips, ${snapshot.attendanceDays.size} days & ${snapshot.salaryRevisions.size} raises!"
                         },
                         onFailure = { err ->
                             _backupStatusMessage.value = "Restore failed: ${err.message ?: "Check connection"}"

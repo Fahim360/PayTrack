@@ -93,6 +93,26 @@ data class CloudTransaction(
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
+@Keep
+@IgnoreExtraProperties
+data class CloudSalaryRevision(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val effectiveMonthOrder: Long = 202601L,
+    val effectiveLabel: String = "",
+    val basicSalary: Double = 0.0,
+    val houseRent: Double = 0.0,
+    val medicalAllowance: Double = 0.0,
+    val otherFixedAllowance: Double = 0.0,
+    val otDivisor: Double = 104.0,
+    val customOtRate: Double = 0.0,
+    val transportRate: Double = 15.0,
+    val foodRate: Double = 50.0,
+    val note: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
 enum class OperationType(val value: String) {
     CREATE("create"),
     UPDATE("update"),
