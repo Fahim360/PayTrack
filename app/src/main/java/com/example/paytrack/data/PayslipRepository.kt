@@ -193,10 +193,13 @@ class PayslipRepository(private val dao: PayslipDao) {
         dao.upsertPayrollConfig(
             PayrollConfigEntity(
                 id = 1,
+                companyId = cloud.companyId ?: "",
                 companyName = cloud.companyName,
                 employeeName = cloud.employeeName,
                 employeeId = cloud.employeeId,
+                section = cloud.section,
                 designation = cloud.designation,
+                payGroup = cloud.payGroup,
                 currencySymbol = cloud.currencySymbol.ifBlank { "৳" },
                 basicSalary = cloud.basicSalary,
                 houseRent = cloud.houseRent,
@@ -347,10 +350,13 @@ class PayslipRepository(private val dao: PayslipDao) {
         val fMode = modeParts.getOrNull(1)?.takeIf { it == "MONTHLY" || it == "DAILY" } ?: "DAILY"
         return PayrollConfigEntity(
             id = 1,
+            companyId = cloud.companyId ?: "",
             companyName = cloud.companyName,
             employeeName = cloud.employeeName,
             employeeId = cloud.employeeId,
+            section = cloud.section,
             designation = cloud.designation,
+            payGroup = cloud.payGroup,
             currencySymbol = cloud.currencySymbol.ifBlank { "৳" },
             basicSalary = cloud.basicSalary,
             houseRent = cloud.houseRent,

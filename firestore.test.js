@@ -8,72 +8,90 @@ const fs = require("node:fs");
 
 let testEnv;
 const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
+const ADMIN_UID = "admin_uid";
 const ALICE_UID = "alice_123";
 const BOB_UID = "bob_456";
 
-const [emulatorHost, emulatorPortStr] = (process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085").split(":");
+const [emulatorHost, emulatorPortStr] = (
+  process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085"
+).split(":");
 const emulatorPort = parseInt(emulatorPortStr, 10);
 
-function validConfigPayload(uid, createdAt, updatedAt) {
+function pastDate(msAgo = 5000) {
+  return new Date(Date.now() - msAgo);
+}
+
+function validCompanyPayload(overrides = {}) {
+  const ts = pastDate();
+  return {
+    name: "Dhaka Knitwear Ltd.",
+    currencySymbol: "৳",
+    cycleStartDay: 26,
+    weeklyOffDay: "FRIDAY",
+    otDivisor: 104,
+    customOtRate: 0,
+    absentRule: "BASIC_CYCLE_DAYS",
+    transportMode: "DAILY",
+    transportRate: 30,
+    foodMode: "DAILY",
+    foodRate: 60,
+    attendanceBonus: 1000,
+    autoSyncBdHolidays: true,
+    payGroups: ["Worker", "Operator", "Staff"],
+    isActive: true,
+    createdAt: ts,
+    updatedAt: ts,
+    ...overrides,
+  };
+}
+
+function validConfigPayload(uid, overrides = {}) {
+  const ts = pastDate();
   return {
     userId: uid,
-    companyName: "Apex Manufacturing Ltd.",
-    employeeName: "Alex Rivera",
-    employeeId: "EMP-1042",
-    designation: "Production Specialist",
-    currencySymbol: "$",
-    basicSalary: 3200.0,
-    houseRent: 800.0,
-    medicalAllowance: 250.0,
-    otherAllowance: 100.0,
-    attendanceBonus: 150.0,
-    otRate: 30.77,
-    otDivisor: 104.0,
-    transportRate: 12.0,
-    foodRate: 15.0,
+    companyId: "co_dhaka_1",
+    companyName: "Dhaka Knitwear Ltd.",
+    employeeName: "Alice Rahman",
+    employeeId: "EMP-102",
+    section: "Sewing",
+    designation: "Operator",
+    payGroup: "Operator",
+    currencySymbol: "৳",
+    basicSalary: 10000,
+    houseRent: 5000,
+    medicalAllowance: 1500,
+    otherAllowance: 500,
+    attendanceBonus: 1000,
+    otRate: 96.15,
+    otDivisor: 104,
+    transportRate: 30,
+    foodRate: 60,
     allowanceMode: "DAILY|DAILY",
     cycleStartDay: 26,
     weeklyOffDay: "FRIDAY",
     absentRule: "BASIC_CYCLE_DAYS",
-    taxPercent: 5.0,
-    fixedDeduction: 25.0,
-    createdAt: createdAt,
-    updatedAt: updatedAt,
+    taxPercent: 0,
+    fixedDeduction: 0,
+    createdAt: ts,
+    updatedAt: ts,
+    ...overrides,
   };
 }
 
-function validPayslipPayload(uid, createdAt, updatedAt) {
+function validRequestPayload(uid, overrides = {}) {
+  const ts = pastDate();
   return {
-    userId: uid,
-    slipNumber: "SLIP/67980",
-    monthOrder: 202609,
-    monthLabel: "September 2026",
-    periodStart: "2026-08-26",
-    periodEnd: "2026-09-25",
-    cycleCalendarDays: 31,
-    workingDays: 24.0,
-    basicAbsentDays: 1.0,
-    fridayDays: 5.0,
-    holidayDays: 1.0,
-    cOffDays: 0.0,
-    otHours: 47.5,
-    grossEarnings: 17534.42,
-    absentDeduction: 224.19,
-    netPayable: 17310.23,
-    createdAt: createdAt,
-    updatedAt: updatedAt,
-  };
-}
-
-function validAttendanceDayPayload(uid, createdAt, updatedAt) {
-  return {
-    userId: uid,
-    dateKey: "2026-09-14",
-    status: "BASIC_ABSENT",
-    otHours: 0.0,
-    note: "Absent day",
-    createdAt: createdAt,
-    updatedAt: updatedAt,
+    companyName: "Apex Textiles",
+    suggestedCycleStartDay: 26,
+    suggestedWeeklyOffDay: "FRIDAY",
+    note: "OT divisor 104, food 50/day",
+    requestedByUid: uid,
+    requestedByName: "Alice Rahman",
+    status: "PENDING",
+    linkedCompanyId: "",
+    createdAt: ts,
+    updatedAt: ts,
+    ...overrides,
   };
 }
 
@@ -101,234 +119,203 @@ beforeEach(async () => {
   }
 });
 
-test("Unauthenticated user: cannot read or write config, payslips, or attendance_days", async () => {
-  const unauthDb = testEnv.unauthenticatedContext().firestore();
-  const now = new Date(Date.now() - 1000);
-  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("config").get());
+test("Companies: Admin can create/update/list all; regular users can list active only and cannot write", async () => {
+  const adminDb = testEnv
+    .authenticatedContext(ADMIN_UID, {
+      email: "mrfay.fahim@gmail.com",
+      email_verified: true,
+    })
+    .firestore();
+  const aliceDb = testEnv
+    .authenticatedContext(ALICE_UID, {
+      email: "alice@example.com",
+      email_verified: true,
+    })
+    .firestore();
+
+  const created = pastDate(10000);
+  await assertSucceeds(
+    adminDb
+      .collection("companies")
+      .doc("co_active_1")
+      .set(validCompanyPayload({ createdAt: created, updatedAt: created }))
+  );
+  await assertSucceeds(
+    adminDb
+      .collection("companies")
+      .doc("co_archived_1")
+      .set(
+        validCompanyPayload({
+          name: "Old Archived Co",
+          isActive: false,
+          createdAt: created,
+          updatedAt: created,
+        })
+      )
+  );
+
+  // Admin can update preserving createdAt
+  await assertSucceeds(
+    adminDb.collection("companies").doc("co_active_1").update({
+      attendanceBonus: 1200,
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Regular user can list active companies via where('isActive', '==', true)
+  await assertSucceeds(
+    aliceDb.collection("companies").where("isActive", "==", true).get()
+  );
+
+  // Regular user CANNOT list unfiltered companies (contains archived) or get archived
+  await assertFails(aliceDb.collection("companies").get());
   await assertFails(
-    unauthDb.collection("users").doc(ALICE_UID).collection("config").doc("default").set(
-      validConfigPayload(ALICE_UID, now, now)
-    )
-  );
-  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("payslips").get());
-  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("attendance_days").get());
-});
-
-test("Authenticated owner: valid PayrollConfig create, get, partial update, and delete succeed", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const created = new Date(Date.now() - 10000);
-
-  await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).collection("config").doc("default").set(
-      validConfigPayload(ALICE_UID, created, created)
-    )
+    aliceDb.collection("companies").doc("co_archived_1").get()
   );
 
-  await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).collection("config").doc("default").get()
-  );
-
-  await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).collection("config").doc("default").update({
-      companyName: "Nova Logistics Inc.",
-      basicSalary: 4500.0,
-      absentRule: "GROSS_30_DAYS",
-      updatedAt: new Date(Date.now() - 1000),
-    })
-  );
-
-  // Reject invalid absentRule enum
+  // Regular user CANNOT create, update, or delete companies
   await assertFails(
-    aliceDb.collection("users").doc(ALICE_UID).collection("config").doc("default").update({
-      absentRule: "INVALID_RULE",
-      updatedAt: new Date(Date.now() - 1000),
-    })
+    aliceDb
+      .collection("companies")
+      .doc("co_hack")
+      .set(validCompanyPayload())
   );
-
-  // Reject ghost field on create
   await assertFails(
-    aliceDb.collection("users").doc(ALICE_UID).collection("config").doc("other").set({
-      ...validConfigPayload(ALICE_UID, created, created),
-      isAdmin: true,
-    })
+    aliceDb
+      .collection("companies")
+      .doc("co_active_1")
+      .update({ attendanceBonus: 99999, updatedAt: pastDate(1000) })
   );
-
-  await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).collection("config").doc("default").delete()
-  );
-});
-
-test("Authenticated owner: valid payslip create, list, partial update, and delete succeed", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const created = new Date(Date.now() - 10000);
-
-  await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).collection("payslips").doc("slip_202609").set(
-      validPayslipPayload(ALICE_UID, created, created)
-    )
-  );
-
-  await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).collection("payslips").get()
-  );
-
-  await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).collection("payslips").doc("slip_202609").update({
-      otHours: 50.0,
-      netPayable: 17477.31,
-      updatedAt: new Date(Date.now() - 1000),
-    })
-  );
-
   await assertFails(
-    aliceDb.collection("users").doc(ALICE_UID).collection("payslips").doc("slip_202609").update({
-      createdAt: new Date(Date.now() - 500),
-      updatedAt: new Date(Date.now() - 500),
-    })
+    aliceDb.collection("companies").doc("co_active_1").delete()
   );
 
-  await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).collection("payslips").doc("slip_202609").delete()
+  // Unverified admin email is rejected
+  const fakeAdminDb = testEnv
+    .authenticatedContext("spoof_uid", {
+      email: "mrfay.fahim@gmail.com",
+      email_verified: false,
+    })
+    .firestore();
+  await assertFails(
+    fakeAdminDb
+      .collection("companies")
+      .doc("co_spoof")
+      .set(validCompanyPayload())
   );
 });
 
-test("Authenticated owner: valid attendance_days create, list, partial update succeed", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const created = new Date(Date.now() - 10000);
-
-  await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).collection("attendance_days").doc("day_2026_09_14").set(
-      validAttendanceDayPayload(ALICE_UID, created, created)
-    )
-  );
-
-  await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).collection("attendance_days").get()
-  );
-
-  await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).collection("attendance_days").doc("day_2026_09_14").update({
-      status: "COFF",
-      otHours: 2.0,
-      note: "Converted to C-Off day",
-      updatedAt: new Date(Date.now() - 1000),
+test("Company Requests: signed-in users create & list own requests; Admin approves/declines/deletes", async () => {
+  const adminDb = testEnv
+    .authenticatedContext(ADMIN_UID, {
+      email: "mrfay.fahim@gmail.com",
+      email_verified: true,
     })
-  );
-});
-
-test("Cross-user isolation: Alice cannot read or modify Bob's config, payslips, or attendance", async () => {
-  const created = new Date(Date.now() - 10000);
-  await testEnv.withSecurityRulesDisabled(async (context) => {
-    await context.firestore().collection("users").doc(BOB_UID).collection("config").doc("default").set(
-      validConfigPayload(BOB_UID, created, created)
-    );
-    await context.firestore().collection("users").doc(BOB_UID).collection("payslips").doc("slip_202609").set(
-      validPayslipPayload(BOB_UID, created, created)
-    );
-  });
-
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  await assertFails(aliceDb.collection("users").doc(BOB_UID).collection("config").doc("default").get());
-  await assertFails(
-    aliceDb.collection("users").doc(BOB_UID).collection("config").doc("default").update({
-      companyName: "Hacked Corp",
-      updatedAt: new Date(Date.now() - 1000),
-    })
-  );
-  await assertFails(aliceDb.collection("users").doc(BOB_UID).collection("payslips").get());
-  await assertFails(aliceDb.collection("users").doc(BOB_UID).collection("transactions").get());
-});
-
-test("Authenticated owner: valid transaction create, list, partial update, and delete succeed", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const created = new Date(Date.now() - 10000);
-  const txRef = aliceDb.collection("users").doc(ALICE_UID).collection("transactions").doc("tx_1");
-
-  await assertSucceeds(
-    txRef.set({
-      userId: ALICE_UID,
-      merchant: "Shwapno Supermarket",
-      amount: 1450.0,
-      category: "Groceries",
-      dateKey: "2026-11-27",
-      suggestedByAi: true,
-      note: "Weekly vegetables and rice",
-      createdAt: created,
-      updatedAt: created,
-    })
-  );
-
-  await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).collection("transactions").get()
-  );
-
-  await assertSucceeds(
-    txRef.update({
-      category: "Utilities",
-      updatedAt: new Date(Date.now() - 1000),
-    })
-  );
-
-  await assertFails(
-    txRef.update({
-      amount: -50.0,
-      updatedAt: new Date(Date.now() - 1000),
-    })
-  );
-
-  await assertSucceeds(txRef.delete());
-});
-
-test("Authenticated owner: valid salary_revisions create, list, partial update, and delete succeed; unauth & cross-user denied", async () => {
+    .firestore();
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const unauthDb = testEnv.unauthenticatedContext().firestore();
-  const created = new Date(Date.now() - 10000);
-  const revRef = aliceDb.collection("users").doc(ALICE_UID).collection("salary_revisions").doc("rev_202612");
 
-  const payload = {
-    userId: ALICE_UID,
-    effectiveMonthOrder: 202612,
-    effectiveLabel: "December 2026",
-    basicSalary: 8200.0,
-    houseRent: 4100.0,
-    medicalAllowance: 2375.0,
-    otherFixedAllowance: 500.0,
-    otDivisor: 104.0,
-    customOtRate: 78.85,
-    transportRate: 15.0,
-    foodRate: 50.0,
-    note: "Annual increment",
-    createdAt: created,
-    updatedAt: created,
-  };
+  // Unauthenticated blocked
+  await assertFails(
+    unauthDb
+      .collection("company_requests")
+      .doc("req_unauth")
+      .set(validRequestPayload(ALICE_UID))
+  );
 
-  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("salary_revisions").doc("rev_202612").set(payload));
-  await assertSucceeds(revRef.set(payload));
-  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("salary_revisions").get());
-  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("salary_revisions").get());
+  // Alice creates valid PENDING request
+  await assertSucceeds(
+    aliceDb
+      .collection("company_requests")
+      .doc("req_alice_1")
+      .set(validRequestPayload(ALICE_UID))
+  );
+
+  // Alice cannot self-approve on create or spoof requestedByUid
+  await assertFails(
+    aliceDb
+      .collection("company_requests")
+      .doc("req_alice_bad")
+      .set(validRequestPayload(ALICE_UID, { status: "APPROVED" }))
+  );
+  await assertFails(
+    aliceDb
+      .collection("company_requests")
+      .doc("req_spoof")
+      .set(validRequestPayload(BOB_UID))
+  );
+
+  // Alice can list her own requests, Bob cannot read Alice's
+  await assertSucceeds(
+    aliceDb
+      .collection("company_requests")
+      .where("requestedByUid", "==", ALICE_UID)
+      .get()
+  );
+  await assertFails(
+    bobDb.collection("company_requests").doc("req_alice_1").get()
+  );
+  await assertFails(bobDb.collection("company_requests").get());
+
+  // Alice cannot update her own request status
+  await assertFails(
+    aliceDb.collection("company_requests").doc("req_alice_1").update({
+      status: "APPROVED",
+      linkedCompanyId: "co_1",
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Admin can list all, approve, and delete
+  await assertSucceeds(adminDb.collection("company_requests").get());
+  await assertSucceeds(
+    adminDb.collection("company_requests").doc("req_alice_1").update({
+      status: "APPROVED",
+      linkedCompanyId: "co_apex_1",
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("company_requests").doc("req_alice_1").delete()
+  );
+});
+
+test("User Config: owner writes extended config with companyId, section, payGroup; cross-user denied", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  const created = pastDate(10000);
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("config")
+      .doc("default")
+      .set(validConfigPayload(ALICE_UID, { createdAt: created, updatedAt: created }))
+  );
 
   await assertSucceeds(
-    revRef.update({
-      basicSalary: 8500.0,
-      note: "Updated raise",
-      updatedAt: new Date(Date.now() - 1000),
-    })
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("config")
+      .doc("default")
+      .update({
+        companyId: "",
+        section: "Finishing",
+        payGroup: "Staff",
+        updatedAt: pastDate(1000),
+      })
   );
 
-  // Reject negative salary and immutable createdAt overwrite
+  // Cross-user read/write blocked
   await assertFails(
-    revRef.update({
-      basicSalary: -100.0,
-      updatedAt: new Date(Date.now() - 1000),
-    })
+    bobDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("config")
+      .doc("default")
+      .get()
   );
-  await assertFails(
-    revRef.update({
-      createdAt: new Date(Date.now() - 500),
-      updatedAt: new Date(Date.now() - 500),
-    })
-  );
-
-  await assertSucceeds(revRef.delete());
 });

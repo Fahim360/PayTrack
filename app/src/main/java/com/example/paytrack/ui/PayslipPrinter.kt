@@ -20,7 +20,9 @@ data class PrintablePayslipData(
     val companyName: String,
     val employeeName: String,
     val employeeId: String,
+    val section: String = "",
     val designation: String,
+    val payGroup: String = "",
     val currencySymbol: String,
     val workingDays: Double,
     val otHours: Double,
@@ -102,7 +104,9 @@ object PayslipPrinter {
         val companyHeading = escapeHtml(data.companyName.ifBlank { "PayTrack" })
         val empName = escapeHtml(data.employeeName.ifBlank { "—" })
         val empId = escapeHtml(data.employeeId.ifBlank { "—" })
+        val empSection = escapeHtml(data.section.ifBlank { "—" })
         val empRole = escapeHtml(data.designation.ifBlank { "—" })
+        val empPayGroup = escapeHtml(data.payGroup.ifBlank { "—" })
 
         val earningsRows = buildString {
             append(row(t("sheet.basicSalary"), fmt(data.basicSalary)))
@@ -278,16 +282,28 @@ object PayslipPrinter {
 
           <div class="info-grid">
             <div>
-              <div class="info-label">Employee</div>
+              <div class="info-label">${t("co.fullNameLabel")}</div>
               <div class="info-val">$empName</div>
             </div>
             <div>
-              <div class="info-label">ID</div>
+              <div class="info-label">${t("co.employeeIdLabel")}</div>
               <div class="info-val mono">$empId</div>
             </div>
             <div>
-              <div class="info-label">Role</div>
+              <div class="info-label">${t("co.sectionLabel")}</div>
+              <div class="info-val">$empSection</div>
+            </div>
+            <div>
+              <div class="info-label">${t("co.designationLabel")}</div>
               <div class="info-val">$empRole</div>
+            </div>
+            <div>
+              <div class="info-label">${t("co.payGroupLabel")}</div>
+              <div class="info-val">$empPayGroup</div>
+            </div>
+            <div>
+              <div class="info-label">${t("sheet.working")}</div>
+              <div class="info-val mono">${PayTrackI18n.trimZero(data.workingDays)}d</div>
             </div>
           </div>
 

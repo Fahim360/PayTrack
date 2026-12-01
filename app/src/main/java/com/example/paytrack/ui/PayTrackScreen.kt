@@ -23,6 +23,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Business
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CloudDone
@@ -35,12 +37,15 @@ import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.RocketLaunch
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Today
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -86,6 +91,9 @@ import com.example.paytrack.R
 import com.example.paytrack.data.AppLanguage
 import com.example.paytrack.data.AttendanceDayEntity
 import com.example.paytrack.data.BiometricAvailability
+import com.example.paytrack.data.CompanyDirectoryHelper
+import com.example.paytrack.data.CompanyProfile
+import com.example.paytrack.data.CompanyRequestStatus
 import com.example.paytrack.data.CyclePayrollBreakdown
 import com.example.paytrack.data.GovtHoliday
 import com.example.paytrack.data.MonthlyAdjustmentEntity
@@ -147,13 +155,31 @@ fun PayTrackScreen(
     val cloudRevisionsState by viewModel.cloudSalaryRevisionsState.collectAsStateWithLifecycle()
     val backupStatusMessage by viewModel.backupStatusMessage.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
+    val isAdmin by viewModel.isAdmin.collectAsStateWithLifecycle()
+    val companies by viewModel.companies.collectAsStateWithLifecycle()
+    val companyRequests by viewModel.companyRequests.collectAsStateWithLifecycle()
+    val companiesLoading by viewModel.companiesLoading.collectAsStateWithLifecycle()
+    val linkedCompany by viewModel.linkedCompany.collectAsStateWithLifecycle()
+    val needsOnboarding by viewModel.needsOnboarding.collectAsStateWithLifecycle()
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var showAddPayslipDialog by remember { mutableStateOf(false) }
+    var showCompanyPicker by remember { mutableStateOf(false) }
+    var showRequestCompany by remember { mutableStateOf(false) }
     var calendarNavYear by remember { mutableStateOf<Int?>(null) }
     var calendarNavMonth by remember { mutableStateOf<Int?>(null) }
     var calendarNavSeq by remember { mutableIntStateOf(0) }
     val snackbarHostState = remember { SnackbarHostState() }
+
+    val pendingRequestCount = remember(companyRequests) {
+        companyRequests.count { it.status == CompanyRequestStatus.PENDING }
+    }
+
+    LaunchedEffect(isAdmin) {
+        if (!isAdmin && selectedTab == 4) {
+            selectedTab = 0
+        }
+    }
 
     // Defer GitHub Release check by 2.5s so app cold-start & offline launch stay instant
     LaunchedEffect(config.autoCheckUpdates) {
@@ -168,6 +194,22 @@ fun PayTrackScreen(
             snackbarHostState.showSnackbar(snackbarMessage!!)
             viewModel.clearSnackbar()
         }
+    }
+
+    if (needsOnboarding) {
+        OnboardingGateScreen(
+            config = config,
+            companies = companies,
+            companyRequests = companyRequests,
+            companiesLoading = companiesLoading,
+            lang = lang,
+            isDarkTheme = isDarkTheme,
+            onToggleLanguage = onToggleLanguage,
+            onToggleDarkTheme = onToggleDarkTheme,
+            onCompleteRegistration = { payload -> viewModel.completeOnboarding(payload) },
+            onSignedOut = onSignedOut
+        )
+        return
     }
 
     BackHandler(enabled = selectedTab != 0) {
@@ -232,6 +274,35 @@ fun PayTrackScreen(
                     label = { Text(t("nav.cloud"), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     modifier = Modifier.testTag("nav_tab_backup")
                 )
+                if (isAdmin) {
+                    NavigationBarItem(
+                        selected = selectedTab == 4,
+                        onClick = { selectedTab = 4 },
+                        icon = {
+                            if (pendingRequestCount > 0) {
+                                BadgedBox(
+                                    badge = {
+                                        Badge {
+                                            Text(pendingRequestCount.toString())
+                                        }
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.AdminPanelSettings,
+                                        contentDescription = t("nav.admin")
+                                    )
+                                }
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.AdminPanelSettings,
+                                    contentDescription = t("nav.admin")
+                                )
+                            }
+                        },
+                        label = { Text(t("nav.admin"), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        modifier = Modifier.testTag("nav_tab_admin")
+                    )
+                }
             }
         }
     ) { innerPadding ->
@@ -289,6 +360,7 @@ fun PayTrackScreen(
             when (selectedTab) {
                 0 -> OverviewHomeTab(
                     config = config,
+                    linkedCompany = linkedCompany,
                     payslips = payslips,
                     attendanceDays = attendanceDays,
                     salaryRevisions = salaryRevisions,
@@ -297,6 +369,7 @@ fun PayTrackScreen(
                     autoSyncBdHolidays = autoSyncBdHolidays,
                     lang = lang,
                     privacyHidden = privacyHidden,
+                    onOpenCompanyPicker = { showCompanyPicker = true },
                     onSaveConfig = { updated -> viewModel.saveConfig(updated) },
                     onApplyPreset = { preset -> viewModel.applyPreset(preset) },
                     onQuickSaveToday = { day -> viewModel.saveAttendanceDay(day, silent = true) },
@@ -354,6 +427,9 @@ fun PayTrackScreen(
                 )
                 2 -> ConfigTab(
                     config = config,
+                    linkedCompany = linkedCompany,
+                    onOpenCompanyPicker = { showCompanyPicker = true },
+                    onOpenRequestCompany = { showRequestCompany = true },
                     salaryRevisions = salaryRevisions,
                     biometricLockEnabled = biometricLockEnabled,
                     biometricAvailability = biometricAvailability,
@@ -419,6 +495,22 @@ fun PayTrackScreen(
                     lang = lang,
                     modifier = Modifier.weight(1f)
                 )
+                4 -> if (isAdmin) {
+                    AdminTab(
+                        companies = companies,
+                        companyRequests = companyRequests,
+                        companiesLoading = companiesLoading,
+                        lang = lang,
+                        onRefresh = { viewModel.refreshCompaniesAndRequests() },
+                        onSaveCompany = { draft, reqId, onDone ->
+                            viewModel.adminSaveCompany(draft, reqId, onDone)
+                        },
+                        onToggleCompanyActive = { co -> viewModel.adminToggleCompanyActive(co) },
+                        onDeclineRequest = { reqId -> viewModel.adminDeclineCompanyRequest(reqId) },
+                        onDeleteRequest = { reqId -> viewModel.adminDeleteCompanyRequest(reqId) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
         }
     }
@@ -460,6 +552,51 @@ fun PayTrackScreen(
                 viewModel.checkForGitHubUpdate(context = context, userInitiated = true)
             },
             onDismiss = { viewModel.dismissUpdateDialog() }
+        )
+    }
+
+    if (showCompanyPicker) {
+        CompanyPickerModal(
+            companies = companies,
+            companyRequests = companyRequests,
+            currentCompanyId = config.companyId,
+            currentCustomName = config.companyName,
+            currentCycleStartDay = config.cycleStartDay,
+            currentWeeklyOffDay = config.weeklyOffDay,
+            lang = lang,
+            onSelectCompany = { co -> viewModel.selectListedCompany(co) },
+            onSelectCustomMode = { name, cycleStart, offDay, submitReq, note ->
+                viewModel.switchToCustomCompanyMode(
+                    customCompanyName = name,
+                    suggestedCycleStartDay = cycleStart,
+                    suggestedWeeklyOffDay = offDay,
+                    submitRequest = submitReq,
+                    requestNote = note
+                )
+            },
+            onDismiss = { showCompanyPicker = false }
+        )
+    }
+
+    if (showRequestCompany) {
+        RequestCompanyModal(
+            initialCompanyName = config.companyName,
+            initialCycleStartDay = config.cycleStartDay,
+            initialWeeklyOffDay = config.weeklyOffDay,
+            companyRequests = companyRequests,
+            companies = companies,
+            lang = lang,
+            onSubmitRequest = { name, cycleStart, offDay, note, onDone ->
+                viewModel.submitCompanyRequest(
+                    companyName = name,
+                    suggestedCycleStartDay = cycleStart,
+                    suggestedWeeklyOffDay = offDay,
+                    note = note,
+                    onComplete = onDone
+                )
+            },
+            onSelectApprovedCompany = { co -> viewModel.selectListedCompany(co) },
+            onDismiss = { showRequestCompany = false }
         )
     }
 }
@@ -637,6 +774,7 @@ private fun SimpleTopHeader(
 @Composable
 private fun OverviewHomeTab(
     config: PayrollConfigEntity,
+    linkedCompany: CompanyProfile?,
     payslips: List<PayslipEntity>,
     attendanceDays: List<AttendanceDayEntity>,
     salaryRevisions: List<SalaryRevisionEntity>,
@@ -645,6 +783,7 @@ private fun OverviewHomeTab(
     autoSyncBdHolidays: Boolean,
     lang: AppLanguage,
     privacyHidden: Boolean,
+    onOpenCompanyPicker: () -> Unit,
     onSaveConfig: (PayrollConfigEntity) -> Unit,
     onApplyPreset: (PayrollConfigEntity) -> Unit,
     onQuickSaveToday: (AttendanceDayEntity) -> Unit,
@@ -935,7 +1074,9 @@ private fun OverviewHomeTab(
         if (snapshot.isUnconfigured) {
             QuickStartSalarySetupCard(
                 existingConfig = config,
+                linkedCompany = linkedCompany,
                 lang = lang,
+                onOpenCompanyPicker = onOpenCompanyPicker,
                 onApplyPreset = onApplyPreset,
                 onSaveQuickConfig = onSaveConfig
             )
@@ -1039,24 +1180,42 @@ private fun OverviewHomeTab(
 @Composable
 private fun QuickStartSalarySetupCard(
     existingConfig: PayrollConfigEntity,
+    linkedCompany: CompanyProfile?,
     lang: AppLanguage,
+    onOpenCompanyPicker: () -> Unit,
     onApplyPreset: (PayrollConfigEntity) -> Unit,
     onSaveQuickConfig: (PayrollConfigEntity) -> Unit
 ) {
     fun t(key: String) = PayTrackI18n.tr(lang, key)
-    var currencySymbol by remember { mutableStateOf(existingConfig.currencySymbol.ifBlank { "৳" }) }
+    val isCompanyLocked = linkedCompany != null
+
+    var currencySymbol by remember(linkedCompany, existingConfig.currencySymbol) {
+        mutableStateOf((linkedCompany?.currencySymbol ?: existingConfig.currencySymbol).ifBlank { "৳" })
+    }
     var basicText by remember { mutableStateOf("") }
     var houseRentText by remember { mutableStateOf("") }
     var medicalText by remember { mutableStateOf("") }
-    var cycleStartDay by remember { mutableIntStateOf(existingConfig.cycleStartDay) }
-    var weeklyOffDay by remember { mutableStateOf(existingConfig.weeklyOffDay) }
+    var cycleStartDay by remember(linkedCompany, existingConfig.cycleStartDay) {
+        mutableIntStateOf(linkedCompany?.cycleStartDay ?: existingConfig.cycleStartDay)
+    }
+    var weeklyOffDay by remember(linkedCompany, existingConfig.weeklyOffDay) {
+        mutableStateOf(linkedCompany?.weeklyOffDay ?: existingConfig.weeklyOffDay)
+    }
     var validationError by remember { mutableStateOf<String?>(null) }
 
     val basic = basicText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
     val houseRent = houseRentText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
     val medical = medicalText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
     val fixedGross = PayrollCalculator.round2(basic + houseRent + medical)
-    val autoOt = if (basic > 0.0) PayrollCalculator.round2(basic / 104.0) else 0.0
+    val autoOt = if (linkedCompany != null) {
+        if (linkedCompany.otDivisor > 0.0) {
+            if (basic > 0.0) PayrollCalculator.round2(basic / linkedCompany.otDivisor) else 0.0
+        } else {
+            linkedCompany.customOtRate
+        }
+    } else {
+        if (basic > 0.0) PayrollCalculator.round2(basic / 104.0) else 0.0
+    }
 
     Card(
         shape = RoundedCornerShape(22.dp),
@@ -1099,53 +1258,117 @@ private fun QuickStartSalarySetupCard(
                 }
             }
 
-            // Starter templates row
-            Text(
-                text = t("quickStart.orPreset"),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            // Company context banner + Change Company button
+            Surface(
+                color = if (linkedCompany != null) {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                },
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                OutlinedButton(
-                    onClick = { onApplyPreset(PayrollCalculator.presetIndustrial26th(existingConfig.employeeName)) },
-                    shape = RoundedCornerShape(10.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Industrial (26th)")
-                }
-                OutlinedButton(
-                    onClick = { onApplyPreset(PayrollCalculator.presetCorporateMonthly(existingConfig.employeeName)) },
-                    shape = RoundedCornerShape(10.dp)
-                ) {
-                    Text("Corporate (1st)")
-                }
-                OutlinedButton(
-                    onClick = { onApplyPreset(PayrollCalculator.presetRetailShift(existingConfig.employeeName)) },
-                    shape = RoundedCornerShape(10.dp)
-                ) {
-                    Text("Shift / Retail")
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (linkedCompany != null) Icons.Default.Lock else Icons.Default.Business,
+                            contentDescription = null,
+                            tint = if (linkedCompany != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Column {
+                            Text(
+                                text = linkedCompany?.name
+                                    ?: existingConfig.companyName.ifBlank { t("co.customModeLabel") },
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = linkedCompany?.let { CompanyDirectoryHelper.formatCompanyRuleSummary(it, lang) }
+                                    ?: t("co.customModeTitle"),
+                                fontFamily = JetBrainsMono,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    TextButton(
+                        onClick = onOpenCompanyPicker,
+                        modifier = Modifier.testTag("quick_start_change_company_button")
+                    ) {
+                        Icon(Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text(
+                            text = t("co.changeCompany"),
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.padding(start = 4.dp)
+                        )
+                    }
                 }
             }
 
-            HorizontalDivider()
+            if (!isCompanyLocked) {
+                // Starter templates row (Custom Mode only)
+                Text(
+                    text = t("quickStart.orPreset"),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { onApplyPreset(PayrollCalculator.presetIndustrial26th(existingConfig.employeeName)) },
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text("Industrial (26th)")
+                    }
+                    OutlinedButton(
+                        onClick = { onApplyPreset(PayrollCalculator.presetCorporateMonthly(existingConfig.employeeName)) },
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text("Corporate (1st)")
+                    }
+                    OutlinedButton(
+                        onClick = { onApplyPreset(PayrollCalculator.presetRetailShift(existingConfig.employeeName)) },
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text("Shift / Retail")
+                    }
+                }
 
-            // Currency selector
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                listOf("৳", "$", "€", "£", "₹", "AED", "SAR").forEach { sym ->
-                    FilterChip(
-                        selected = currencySymbol == sym,
-                        onClick = { currencySymbol = sym },
-                        label = { Text(sym, fontFamily = JetBrainsMono, fontWeight = FontWeight.Bold) }
-                    )
+                HorizontalDivider()
+
+                // Currency selector
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf("৳", "$", "€", "£", "₹", "AED", "SAR").forEach { sym ->
+                        FilterChip(
+                            selected = currencySymbol == sym,
+                            onClick = { currencySymbol = sym },
+                            label = { Text(sym, fontFamily = JetBrainsMono, fontWeight = FontWeight.Bold) }
+                        )
+                    }
                 }
             }
 
@@ -1186,42 +1409,44 @@ private fun QuickStartSalarySetupCard(
                 )
             }
 
-            // Pay Cycle & Weekly Off
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                FilterChip(
-                    selected = cycleStartDay == 1,
-                    onClick = { cycleStartDay = 1 },
-                    label = { Text("1st–End") },
-                    modifier = Modifier.weight(1f)
-                )
-                FilterChip(
-                    selected = cycleStartDay == 26,
-                    onClick = { cycleStartDay = 26 },
-                    label = { Text("26th–25th") },
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                listOf("FRIDAY", "SATURDAY", "SUNDAY").forEach { off ->
+            if (!isCompanyLocked) {
+                // Pay Cycle & Weekly Off (Custom Mode only)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     FilterChip(
-                        selected = weeklyOffDay == off,
-                        onClick = { weeklyOffDay = off },
-                        label = {
-                            Text(
-                                PayTrackI18n.weeklyOffLabel(off, lang),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        },
+                        selected = cycleStartDay == 1,
+                        onClick = { cycleStartDay = 1 },
+                        label = { Text("1st–End") },
                         modifier = Modifier.weight(1f)
                     )
+                    FilterChip(
+                        selected = cycleStartDay == 26,
+                        onClick = { cycleStartDay = 26 },
+                        label = { Text("26th–25th") },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf("FRIDAY", "SATURDAY", "SUNDAY").forEach { off ->
+                        FilterChip(
+                            selected = weeklyOffDay == off,
+                            onClick = { weeklyOffDay = off },
+                            label = {
+                                Text(
+                                    PayTrackI18n.weeklyOffLabel(off, lang),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
 
@@ -1279,7 +1504,16 @@ private fun QuickStartSalarySetupCard(
                     if (fixedGross <= 0.0) {
                         validationError = t("quickStart.enterAmount")
                     } else {
-                        onSaveQuickConfig(
+                        val updated = if (linkedCompany != null) {
+                            CompanyDirectoryHelper.applyCompanyRulesToConfig(
+                                existingConfig.copy(
+                                    basicSalary = basic,
+                                    houseRent = houseRent,
+                                    medicalAllowance = medical
+                                ),
+                                linkedCompany
+                            )
+                        } else {
                             existingConfig.copy(
                                 currencySymbol = currencySymbol,
                                 basicSalary = basic,
@@ -1290,7 +1524,8 @@ private fun QuickStartSalarySetupCard(
                                 cycleStartDay = cycleStartDay,
                                 weeklyOffDay = weeklyOffDay
                             )
-                        )
+                        }
+                        onSaveQuickConfig(updated)
                     }
                 },
                 shape = RoundedCornerShape(14.dp),

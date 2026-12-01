@@ -17,10 +17,13 @@ import org.json.JSONObject
 data class CloudPayrollConfig(
     @DocumentId val id: String = "",
     val userId: String = "",
+    val companyId: String? = null,
     val companyName: String = "",
     val employeeName: String = "",
     val employeeId: String = "",
+    val section: String = "",
     val designation: String = "",
+    val payGroup: String = "",
     val currencySymbol: String = "৳",
     val basicSalary: Double = 6950.0,
     val houseRent: Double = 3475.0,

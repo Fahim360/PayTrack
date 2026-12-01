@@ -195,6 +195,8 @@ fun AppContent(
     } else {
         val uid = currentUser!!.uid
         val displayName = currentUser!!.displayName.orEmpty()
+        val userEmail = currentUser!!.email.orEmpty()
+        val emailVerified = currentUser!!.isEmailVerified
 
         key(uid) {
             val viewModel: PayslipViewModel = viewModel(
@@ -210,19 +212,24 @@ fun AppContent(
                         CloudBackupRepository(firestore)
                     }
                     PayslipViewModel.Factory(
+                        appContext = appContext,
                         repository = localRepo,
                         cloudRepositoryProvider = { lazyCloudRepo.value },
                         networkMonitor = networkMonitor,
                         initialUserId = uid,
-                        initialDisplayName = displayName
+                        initialDisplayName = displayName,
+                        initialUserEmail = userEmail,
+                        initialEmailVerified = emailVerified
                     )
                 }
             )
 
-            LaunchedEffect(uid, displayName) {
+            LaunchedEffect(uid, displayName, userEmail, emailVerified) {
                 viewModel.onAuthUserChanged(
                     userId = uid,
-                    displayName = displayName
+                    displayName = displayName,
+                    email = userEmail,
+                    emailVerified = emailVerified
                 )
             }
 

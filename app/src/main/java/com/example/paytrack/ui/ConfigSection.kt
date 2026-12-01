@@ -19,6 +19,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.AddBusiness
+import androidx.compose.material.icons.filled.Badge
+import androidx.compose.material.icons.filled.Business
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -26,6 +29,8 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material.icons.filled.Tune
@@ -63,6 +68,8 @@ import androidx.compose.ui.unit.dp
 import com.example.paytrack.BuildConfig
 import com.example.paytrack.data.AppLanguage
 import com.example.paytrack.data.BiometricAvailability
+import com.example.paytrack.data.CompanyDirectoryHelper
+import com.example.paytrack.data.CompanyProfile
 import com.example.paytrack.data.PayCycleDateHelper
 import com.example.paytrack.data.PayTrackI18n
 import com.example.paytrack.data.PayrollCalculator
@@ -74,6 +81,9 @@ import java.util.Calendar
 @Composable
 fun ConfigTab(
     config: PayrollConfigEntity,
+    linkedCompany: CompanyProfile? = null,
+    onOpenCompanyPicker: () -> Unit = {},
+    onOpenRequestCompany: () -> Unit = {},
     salaryRevisions: List<SalaryRevisionEntity>,
     biometricLockEnabled: Boolean,
     biometricAvailability: BiometricAvailability,
@@ -104,10 +114,14 @@ fun ConfigTab(
     modifier: Modifier = Modifier
 ) {
     fun t(key: String) = PayTrackI18n.tr(lang, key)
+    val isCompanyLocked = linkedCompany != null
+
     var companyName by remember { mutableStateOf(config.companyName) }
     var employeeName by remember { mutableStateOf(config.employeeName) }
     var employeeId by remember { mutableStateOf(config.employeeId) }
+    var section by remember { mutableStateOf(config.section) }
     var designation by remember { mutableStateOf(config.designation) }
+    var payGroup by remember { mutableStateOf(config.payGroup) }
     var currencySymbol by remember { mutableStateOf(config.currencySymbol) }
 
     var basicText by remember { mutableStateOf(formatPlain(config.basicSalary)) }
@@ -139,7 +153,9 @@ fun ConfigTab(
         companyName = config.companyName
         employeeName = config.employeeName
         employeeId = config.employeeId
+        section = config.section
         designation = config.designation
+        payGroup = config.payGroup
         currencySymbol = config.currencySymbol
         basicText = formatPlain(config.basicSalary)
         houseRentText = formatPlain(config.houseRent)
@@ -177,43 +193,218 @@ fun ConfigTab(
             .testTag("config_tab_container"),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Card 1: My Salary & Scheduled Raises
+        // Company Status Banner (Linked Company vs Custom Mode)
+        if (linkedCompany != null) {
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                ),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("config_linked_company_banner")
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primary,
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Lock,
+                                    contentDescription = t("co.rulesLockedTitle"),
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.padding(8.dp).size(18.dp)
+                                )
+                            }
+                            Column {
+                                Text(
+                                    text = linkedCompany.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = CompanyDirectoryHelper.formatCompanyRuleSummary(linkedCompany, lang),
+                                    fontFamily = JetBrainsMono,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = t("co.rulesLockedNote"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(
+                        onClick = onOpenCompanyPicker,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
+                            .testTag("config_change_company_button")
+                    ) {
+                        Icon(Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Text(
+                            text = t("co.changeCompany"),
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(start = 6.dp)
+                        )
+                    }
+                }
+            }
+        } else {
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                ),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("config_custom_mode_banner")
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Business,
+                                contentDescription = t("co.customModeTitle"),
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(8.dp).size(18.dp)
+                            )
+                        }
+                        Column {
+                            Text(
+                                text = t("co.customModeTitle"),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = t("co.customModeNote"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilledTonalButton(
+                            onClick = onOpenCompanyPicker,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp)
+                                .testTag("config_change_company_button")
+                        ) {
+                            Icon(Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = t("co.changeCompany"),
+                                modifier = Modifier.padding(start = 4.dp),
+                                maxLines = 1
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onOpenRequestCompany,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp)
+                                .testTag("config_request_company_button")
+                        ) {
+                            Icon(Icons.Default.AddBusiness, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = t("co.requestMyCompany"),
+                                modifier = Modifier.padding(start = 4.dp),
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Card 1: Employee Profile (Always Editable)
         ConfigSectionCard(
-            title = t("cfg.mySalary"),
-            subtitle = t("cfg.mySalaryDesc"),
-            icon = Icons.Default.AccountBalanceWallet
+            title = t("co.employeeProfile"),
+            subtitle = t("co.employeeProfileDesc"),
+            icon = Icons.Default.Badge
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (!isCompanyLocked) {
                 OutlinedTextField(
                     value = companyName,
                     onValueChange = { companyName = it },
                     label = { Text(t("cfg.company")) },
                     singleLine = true,
-                    modifier = Modifier.weight(1f).testTag("config_company_input")
-                )
-                OutlinedTextField(
-                    value = employeeName,
-                    onValueChange = { employeeName = it },
-                    label = { Text(t("cfg.yourName")) },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f).testTag("config_employee_name_input")
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("config_company_input")
                 )
             }
+            EmployeeProfileFields(
+                employeeName = employeeName,
+                onEmployeeNameChange = { employeeName = it },
+                employeeId = employeeId,
+                onEmployeeIdChange = { employeeId = it },
+                section = section,
+                onSectionChange = { section = it },
+                designation = designation,
+                onDesignationChange = { designation = it },
+                payGroup = payGroup,
+                onPayGroupChange = { payGroup = it },
+                companyPayGroups = linkedCompany?.payGroups.orEmpty(),
+                lang = lang
+            )
+        }
 
-            val currencies = listOf("৳", "$", "€", "£", "₹", "AED", "SAR")
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                currencies.forEach { sym ->
-                    FilterChip(
-                        selected = currencySymbol == sym,
-                        onClick = { currencySymbol = sym },
-                        label = { Text(sym, fontFamily = JetBrainsMono, fontWeight = FontWeight.Bold) },
-                        modifier = Modifier.testTag("currency_chip_$sym")
-                    )
+        // Card 2: My Salary & Scheduled Raises
+        ConfigSectionCard(
+            title = t("cfg.mySalary"),
+            subtitle = t("cfg.mySalaryDesc"),
+            icon = Icons.Default.AccountBalanceWallet
+        ) {
+            if (!isCompanyLocked) {
+                val currencies = listOf("৳", "$", "€", "£", "₹", "AED", "SAR")
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    currencies.forEach { sym ->
+                        FilterChip(
+                            selected = currencySymbol == sym,
+                            onClick = { currencySymbol = sym },
+                            label = { Text(sym, fontFamily = JetBrainsMono, fontWeight = FontWeight.Bold) },
+                            modifier = Modifier.testTag("currency_chip_$sym")
+                        )
+                    }
                 }
             }
 
@@ -342,125 +533,165 @@ fun ConfigTab(
             }
         }
 
-        // Card 2: Pay Cycle & Overtime
-        ConfigSectionCard(
-            title = t("cfg.cycleAndOt"),
-            subtitle = t("cfg.cycleAndOtDesc"),
-            icon = Icons.Default.CalendarMonth
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                FilterChip(
-                    selected = cycleStartDayText == "1",
-                    onClick = { cycleStartDayText = "1" },
-                    label = { Text("1st–End") },
-                    modifier = Modifier.weight(1f)
-                )
-                FilterChip(
-                    selected = cycleStartDayText == "26",
-                    onClick = { cycleStartDayText = "26" },
-                    label = { Text("26th–25th") },
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedTextField(
-                    value = cycleStartDayText,
-                    onValueChange = { v -> cycleStartDayText = v.filter { it.isDigit() }.take(2) },
-                    label = { Text("Start") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.weight(0.8f).testTag("config_cycle_start_input")
-                )
+        // Card 3: Pay Cycle & Overtime (Read-Only when linked to Admin-managed Company)
+        if (linkedCompany != null) {
+            val lockedOtText = if (linkedCompany.otDivisor > 0.0) {
+                "Basic ÷ ${PayTrackI18n.trimZero(linkedCompany.otDivisor)} (${PayrollCalculator.formatCurrency(liveEffectiveOt, linkedCompany.currencySymbol)}/hr)"
+            } else {
+                "${PayrollCalculator.formatCurrency(linkedCompany.customOtRate, linkedCompany.currencySymbol)}/hr"
             }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ConfigSectionCard(
+                title = t("co.companyPayrollRules"),
+                subtitle = t("co.rulesLockedNote"),
+                icon = Icons.Default.Lock
             ) {
-                listOf("FRIDAY", "SATURDAY", "SUNDAY").forEach { key ->
-                    FilterChip(
-                        selected = weeklyOffDay == key,
-                        onClick = { weeklyOffDay = key },
-                        label = { Text(PayTrackI18n.weeklyOffLabel(key, lang)) },
-                        modifier = Modifier.weight(1f).testTag("weekly_off_$key")
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LockedRuleRow("Currency", linkedCompany.currencySymbol)
+                    LockedRuleRow("Pay Cycle", CompanyDirectoryHelper.formatCycleStartShort(linkedCompany.cycleStartDay, lang))
+                    LockedRuleRow("Weekly Off", PayTrackI18n.weeklyOffLabel(linkedCompany.weeklyOffDay, lang))
+                    LockedRuleRow("OT Formula", lockedOtText)
+                    LockedRuleRow(
+                        t("co.absentRuleLabel"),
+                        CompanyDirectoryHelper.getAbsentRuleShortLabel(linkedCompany.absentRule, lang)
+                    )
+                    LockedRuleRow(
+                        "Transport",
+                        "${PayrollCalculator.formatCurrency(linkedCompany.transportRate, linkedCompany.currencySymbol)}/${if (linkedCompany.transportMode == "MONTHLY") "mo" else "day"}"
+                    )
+                    LockedRuleRow(
+                        "Food",
+                        "${PayrollCalculator.formatCurrency(linkedCompany.foodRate, linkedCompany.currencySymbol)}/${if (linkedCompany.foodMode == "MONTHLY") "mo" else "day"}"
+                    )
+                    LockedRuleRow(
+                        "Attendance Bonus",
+                        PayrollCalculator.formatCurrency(linkedCompany.attendanceBonus, linkedCompany.currencySymbol)
+                    )
+                    LockedRuleRow(
+                        t("cfg.bdHolidays"),
+                        if (linkedCompany.autoSyncBdHolidays) t("co.bdHolidaysEnabled") else t("co.bdHolidaysDisabled")
                     )
                 }
             }
-
-            HorizontalDivider()
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+        } else {
+            ConfigSectionCard(
+                title = t("cfg.cycleAndOt"),
+                subtitle = t("cfg.cycleAndOtDesc"),
+                icon = Icons.Default.CalendarMonth
             ) {
-                FilterChip(
-                    selected = useAutoOt,
-                    onClick = { useAutoOt = true },
-                    label = { Text("${t("cfg.autoOt")} (÷$otDivisorText)") },
-                    modifier = Modifier.weight(1f).testTag("ot_mode_auto")
-                )
-                FilterChip(
-                    selected = !useAutoOt,
-                    onClick = { useAutoOt = false },
-                    label = { Text(t("cfg.customOt")) },
-                    modifier = Modifier.weight(1f).testTag("ot_mode_custom")
-                )
-            }
-
-            if (useAutoOt) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    DecimalInput(
-                        value = otDivisorText,
-                        onValueChange = { otDivisorText = it },
-                        label = t("cfg.otDivisor"),
-                        modifier = Modifier.weight(1f).testTag("config_ot_divisor_input")
+                    FilterChip(
+                        selected = cycleStartDayText == "1",
+                        onClick = { cycleStartDayText = "1" },
+                        label = { Text("1st–End") },
+                        modifier = Modifier.weight(1f)
                     )
                     FilterChip(
-                        selected = otDivisorText == "104",
-                        onClick = { otDivisorText = "104" },
-                        label = { Text("÷104 (2×)") }
+                        selected = cycleStartDayText == "26",
+                        onClick = { cycleStartDayText = "26" },
+                        label = { Text("26th–25th") },
+                        modifier = Modifier.weight(1f)
                     )
-                    FilterChip(
-                        selected = otDivisorText == "208",
-                        onClick = { otDivisorText = "208" },
-                        label = { Text("÷208 (1×)") }
+                    OutlinedTextField(
+                        value = cycleStartDayText,
+                        onValueChange = { v -> cycleStartDayText = v.filter { it.isDigit() }.take(2) },
+                        label = { Text("Start") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(0.8f).testTag("config_cycle_start_input")
                     )
                 }
-            } else {
-                DecimalInput(
-                    value = customOtRateText,
-                    onValueChange = { customOtRateText = it },
-                    label = "${t("cfg.customOt")} ($currencySymbol/hr)",
-                    modifier = Modifier.fillMaxWidth().testTag("config_ot_custom_input")
-                )
-            }
 
-            Text(
-                text = "${t("cfg.currentOtRate")}: ${PayrollCalculator.formatCurrency(liveEffectiveOt, currencySymbol)}/hr",
-                fontFamily = JetBrainsMono,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf("FRIDAY", "SATURDAY", "SUNDAY").forEach { key ->
+                        FilterChip(
+                            selected = weeklyOffDay == key,
+                            onClick = { weeklyOffDay = key },
+                            label = { Text(PayTrackI18n.weeklyOffLabel(key, lang)) },
+                            modifier = Modifier.weight(1f).testTag("weekly_off_$key")
+                        )
+                    }
+                }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                DecimalInput(
-                    value = transportRateText,
-                    onValueChange = { transportRateText = it },
-                    label = "Transport ($currencySymbol/${if (transportMode == "MONTHLY") "mo" else "day"})",
-                    modifier = Modifier.weight(1f).testTag("config_transport_input")
+                HorizontalDivider()
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = useAutoOt,
+                        onClick = { useAutoOt = true },
+                        label = { Text("${t("cfg.autoOt")} (÷$otDivisorText)") },
+                        modifier = Modifier.weight(1f).testTag("ot_mode_auto")
+                    )
+                    FilterChip(
+                        selected = !useAutoOt,
+                        onClick = { useAutoOt = false },
+                        label = { Text(t("cfg.customOt")) },
+                        modifier = Modifier.weight(1f).testTag("ot_mode_custom")
+                    )
+                }
+
+                if (useAutoOt) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        DecimalInput(
+                            value = otDivisorText,
+                            onValueChange = { otDivisorText = it },
+                            label = t("cfg.otDivisor"),
+                            modifier = Modifier.weight(1f).testTag("config_ot_divisor_input")
+                        )
+                        FilterChip(
+                            selected = otDivisorText == "104",
+                            onClick = { otDivisorText = "104" },
+                            label = { Text("÷104 (2×)") }
+                        )
+                        FilterChip(
+                            selected = otDivisorText == "208",
+                            onClick = { otDivisorText = "208" },
+                            label = { Text("÷208 (1×)") }
+                        )
+                    }
+                } else {
+                    DecimalInput(
+                        value = customOtRateText,
+                        onValueChange = { customOtRateText = it },
+                        label = "${t("cfg.customOt")} ($currencySymbol/hr)",
+                        modifier = Modifier.fillMaxWidth().testTag("config_ot_custom_input")
+                    )
+                }
+
+                Text(
+                    text = "${t("cfg.currentOtRate")}: ${PayrollCalculator.formatCurrency(liveEffectiveOt, currencySymbol)}/hr",
+                    fontFamily = JetBrainsMono,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                DecimalInput(
-                    value = foodRateText,
-                    onValueChange = { foodRateText = it },
-                    label = "Food ($currencySymbol/${if (foodMode == "MONTHLY") "mo" else "day"})",
-                    modifier = Modifier.weight(1f).testTag("config_food_input")
-                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    DecimalInput(
+                        value = transportRateText,
+                        onValueChange = { transportRateText = it },
+                        label = "Transport ($currencySymbol/${if (transportMode == "MONTHLY") "mo" else "day"})",
+                        modifier = Modifier.weight(1f).testTag("config_transport_input")
+                    )
+                    DecimalInput(
+                        value = foodRateText,
+                        onValueChange = { foodRateText = it },
+                        label = "Food ($currencySymbol/${if (foodMode == "MONTHLY") "mo" else "day"})",
+                        modifier = Modifier.weight(1f).testTag("config_food_input")
+                    )
+                }
             }
         }
 
@@ -596,108 +827,134 @@ fun ConfigTab(
                     ) {
                         HorizontalDivider()
 
-                        // Quick Templates
-                        Text(
-                            text = t("cfg.quickTemplates"),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedButton(
-                                onClick = { onApplyPreset(PayrollCalculator.presetIndustrial26th(employeeName)) },
-                                modifier = Modifier.testTag("preset_industrial_button")
+                        if (!isCompanyLocked) {
+                            // Quick Templates (Custom Mode only)
+                            Text(
+                                text = t("cfg.quickTemplates"),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text("Industrial (26th)")
+                                OutlinedButton(
+                                    onClick = { onApplyPreset(PayrollCalculator.presetIndustrial26th(employeeName)) },
+                                    modifier = Modifier.testTag("preset_industrial_button")
+                                ) {
+                                    Text("Industrial (26th)")
+                                }
+                                OutlinedButton(
+                                    onClick = { onApplyPreset(PayrollCalculator.presetCorporateMonthly(employeeName)) },
+                                    modifier = Modifier.testTag("preset_corporate_button")
+                                ) {
+                                    Text("Corporate (1st)")
+                                }
+                                OutlinedButton(
+                                    onClick = { onApplyPreset(PayrollCalculator.presetRetailShift(employeeName)) },
+                                    modifier = Modifier.testTag("preset_retail_button")
+                                ) {
+                                    Text("Shift / Retail")
+                                }
                             }
-                            OutlinedButton(
-                                onClick = { onApplyPreset(PayrollCalculator.presetCorporateMonthly(employeeName)) },
-                                modifier = Modifier.testTag("preset_corporate_button")
+
+                            DecimalInput(
+                                value = attendanceBonusText,
+                                onValueChange = { attendanceBonusText = it },
+                                label = "Attendance Bonus ($currencySymbol)",
+                                modifier = Modifier.fillMaxWidth().testTag("config_attendance_bonus_input")
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text("Corporate (1st)")
-                            }
-                            OutlinedButton(
-                                onClick = { onApplyPreset(PayrollCalculator.presetRetailShift(employeeName)) },
-                                modifier = Modifier.testTag("preset_retail_button")
-                            ) {
-                                Text("Shift / Retail")
-                            }
-                        }
-
-                        // Extra Profile & Bonus Fields
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            OutlinedTextField(
-                                value = employeeId,
-                                onValueChange = { employeeId = it },
-                                label = { Text("Staff ID") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f).testTag("config_employee_id_input")
-                            )
-                            OutlinedTextField(
-                                value = designation,
-                                onValueChange = { designation = it },
-                                label = { Text("Role / Title") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1.2f).testTag("config_designation_input")
-                            )
-                        }
-
-                        DecimalInput(
-                            value = attendanceBonusText,
-                            onValueChange = { attendanceBonusText = it },
-                            label = "Attendance Bonus ($currencySymbol)",
-                            modifier = Modifier.fillMaxWidth().testTag("config_attendance_bonus_input")
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            FilterChip(
-                                selected = transportMode == "DAILY",
-                                onClick = { transportMode = if (transportMode == "DAILY") "MONTHLY" else "DAILY" },
-                                label = { Text("Transport: ${if (transportMode == "DAILY") "Daily" else "Monthly"}") },
-                                modifier = Modifier.weight(1f)
-                            )
-                            FilterChip(
-                                selected = foodMode == "DAILY",
-                                onClick = { foodMode = if (foodMode == "DAILY") "MONTHLY" else "DAILY" },
-                                label = { Text("Food: ${if (foodMode == "DAILY") "Daily" else "Monthly"}") },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-
-                        HorizontalDivider()
-
-                        // BD Govt Holidays
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = t("cfg.bdHolidays"),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold
+                                FilterChip(
+                                    selected = transportMode == "DAILY",
+                                    onClick = { transportMode = if (transportMode == "DAILY") "MONTHLY" else "DAILY" },
+                                    label = { Text("Transport: ${if (transportMode == "DAILY") "Daily" else "Monthly"}") },
+                                    modifier = Modifier.weight(1f)
                                 )
-                                Text(
-                                    text = holidaySyncStatus,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                FilterChip(
+                                    selected = foodMode == "DAILY",
+                                    onClick = { foodMode = if (foodMode == "DAILY") "MONTHLY" else "DAILY" },
+                                    label = { Text("Food: ${if (foodMode == "DAILY") "Daily" else "Monthly"}") },
+                                    modifier = Modifier.weight(1f)
                                 )
                             }
-                            Switch(
-                                checked = autoSyncBdHolidays,
-                                onCheckedChange = onToggleAutoSyncBdHolidays,
-                                modifier = Modifier.testTag("config_bd_holidays_switch")
+
+                            HorizontalDivider()
+
+                            // BD Govt Holidays
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = t("cfg.bdHolidays"),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = holidaySyncStatus,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = autoSyncBdHolidays,
+                                    onCheckedChange = onToggleAutoSyncBdHolidays,
+                                    modifier = Modifier.testTag("config_bd_holidays_switch")
+                                )
+                            }
+                            if (autoSyncBdHolidays) {
+                                OutlinedButton(
+                                    onClick = onForceSyncHolidays,
+                                    modifier = Modifier.fillMaxWidth().testTag("config_sync_holidays_now_button")
+                                ) {
+                                    Icon(Icons.Default.Sync, contentDescription = "Refresh Holidays", modifier = Modifier.size(16.dp))
+                                    Text("Refresh ${Calendar.getInstance().get(Calendar.YEAR)} Holidays", modifier = Modifier.padding(start = 6.dp))
+                                }
+                            }
+
+                            HorizontalDivider()
+
+                            // Absent Deduction Rule (Custom Mode only)
+                            Text(
+                                text = t("co.absentRuleLabel"),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                        }
-                        if (autoSyncBdHolidays) {
+                            val rules = listOf(
+                                "BASIC_CYCLE_DAYS" to CompanyDirectoryHelper.getAbsentRuleShortLabel("BASIC_CYCLE_DAYS", lang),
+                                "BASIC_30_DAYS" to CompanyDirectoryHelper.getAbsentRuleShortLabel("BASIC_30_DAYS", lang),
+                                "GROSS_CYCLE_DAYS" to CompanyDirectoryHelper.getAbsentRuleShortLabel("GROSS_CYCLE_DAYS", lang),
+                                "GROSS_30_DAYS" to CompanyDirectoryHelper.getAbsentRuleShortLabel("GROSS_30_DAYS", lang)
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                rules.chunked(2).forEach { pair ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        pair.forEach { (key, label) ->
+                                            FilterChip(
+                                                selected = absentRule == key,
+                                                onClick = { absentRule = key },
+                                                label = { Text(label) },
+                                                modifier = Modifier.weight(1f).testTag("absent_rule_$key")
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            HorizontalDivider()
+                        } else if (autoSyncBdHolidays) {
                             OutlinedButton(
                                 onClick = onForceSyncHolidays,
                                 modifier = Modifier.fillMaxWidth().testTag("config_sync_holidays_now_button")
@@ -705,38 +962,21 @@ fun ConfigTab(
                                 Icon(Icons.Default.Sync, contentDescription = "Refresh Holidays", modifier = Modifier.size(16.dp))
                                 Text("Refresh ${Calendar.getInstance().get(Calendar.YEAR)} Holidays", modifier = Modifier.padding(start = 6.dp))
                             }
+                            HorizontalDivider()
                         }
 
-                        HorizontalDivider()
-
-                        // Quiet Optional Deductions (no scary red boxes)
-                        Text(
-                            text = t("cfg.optionalDeductions"),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        val rules = listOf(
-                            "BASIC_CYCLE_DAYS" to "Basic ÷ Cycle",
-                            "BASIC_30_DAYS" to "Basic ÷ 30d",
-                            "GROSS_CYCLE_DAYS" to "Gross ÷ Cycle",
-                            "GROSS_30_DAYS" to "Gross ÷ 30d"
-                        )
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            rules.chunked(2).forEach { pair ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    pair.forEach { (key, label) ->
-                                        FilterChip(
-                                            selected = absentRule == key,
-                                            onClick = { absentRule = key },
-                                            label = { Text(label) },
-                                            modifier = Modifier.weight(1f).testTag("absent_rule_$key")
-                                        )
-                                    }
-                                }
-                            }
+                        // Personal Optional Deductions (Always Editable)
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = t("cfg.optionalDeductions"),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = t("co.personalDeductionsDesc"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             DecimalInput(
@@ -777,12 +1017,15 @@ fun ConfigTab(
         Button(
             onClick = {
                 val safeCycleStart = (cycleStartDayText.toIntOrNull() ?: 1).coerceIn(1, 28)
-                val updated = PayrollConfigEntity(
+                val baseDraft = PayrollConfigEntity(
                     id = 1,
+                    companyId = linkedCompany?.id ?: "",
                     companyName = companyName.trim(),
                     employeeName = employeeName.trim(),
                     employeeId = employeeId.trim(),
+                    section = section.trim(),
                     designation = designation.trim(),
+                    payGroup = payGroup.trim(),
                     currencySymbol = currencySymbol.ifBlank { "৳" },
                     basicSalary = liveBasic,
                     houseRent = liveHouseRent,
@@ -803,7 +1046,12 @@ fun ConfigTab(
                     githubRepo = BuildConfig.GITHUB_RELEASE_REPO,
                     autoCheckUpdates = config.autoCheckUpdates
                 )
-                onSaveConfig(updated)
+                val finalUpdated = if (linkedCompany != null) {
+                    CompanyDirectoryHelper.applyCompanyRulesToConfig(baseDraft, linkedCompany)
+                } else {
+                    baseDraft
+                }
+                onSaveConfig(finalUpdated)
             },
             shape = RoundedCornerShape(14.dp),
             modifier = Modifier
@@ -1164,4 +1412,37 @@ private fun DecimalInput(
 
 private fun formatPlain(value: Double): String {
     return if (value % 1.0 == 0.0) value.toLong().toString() else value.toString()
+}
+
+@Composable
+private fun LockedRuleRow(
+    label: String,
+    value: String
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = value,
+                fontFamily = JetBrainsMono,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+    }
 }

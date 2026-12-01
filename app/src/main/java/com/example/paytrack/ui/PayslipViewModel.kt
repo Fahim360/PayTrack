@@ -14,6 +14,10 @@ import com.example.paytrack.data.CloudBackupRepository
 import com.example.paytrack.data.CloudPayrollConfig
 import com.example.paytrack.data.CloudPayslip
 import com.example.paytrack.data.CloudSalaryRevision
+import com.example.paytrack.data.CompanyDirectoryHelper
+import com.example.paytrack.data.CompanyProfile
+import com.example.paytrack.data.CompanyRequest
+import com.example.paytrack.data.CompanyRequestStatus
 import com.example.paytrack.data.CyclePayrollBreakdown
 import com.example.paytrack.data.GitHubReleaseInfo
 import com.example.paytrack.data.GitHubUpdateManager
@@ -27,6 +31,7 @@ import com.example.paytrack.data.PayrollCalculator
 import com.example.paytrack.data.PayrollConfigEntity
 import com.example.paytrack.data.PayslipEntity
 import com.example.paytrack.data.PayslipRepository
+import com.example.paytrack.data.RegistrationPayload
 import com.example.paytrack.data.SalaryRevisionEntity
 import com.example.paytrack.data.SyncMetadataEntity
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -65,17 +70,42 @@ sealed interface SyncUiState {
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PayslipViewModel(
+    private val appContext: Context,
     private val repository: PayslipRepository,
     private val cloudRepositoryProvider: () -> CloudBackupRepository,
     private val networkMonitor: NetworkMonitor,
     initialUserId: String?,
-    private val initialDisplayName: String
+    private val initialDisplayName: String,
+    initialUserEmail: String = "",
+    initialEmailVerified: Boolean = false
 ) : ViewModel() {
 
     private val activeUserId = MutableStateFlow(initialUserId)
+    private val activeUserEmail = MutableStateFlow(initialUserEmail)
+    private val activeEmailVerified = MutableStateFlow(initialEmailVerified)
     private val isSyncingNow = MutableStateFlow(false)
     private val syncMutex = Mutex()
     private var scheduledSyncJob: Job? = null
+
+    val isAdmin: StateFlow<Boolean> = combine(activeUserEmail, activeEmailVerified) { email, verified ->
+        CompanyDirectoryHelper.isAdminUser(email, verified)
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = CompanyDirectoryHelper.isAdminUser(initialUserEmail, initialEmailVerified)
+    )
+
+    private val _companies = MutableStateFlow(CompanyDirectoryHelper.loadCachedCompanies(appContext))
+    val companies: StateFlow<List<CompanyProfile>> = _companies.asStateFlow()
+
+    private val _companyRequests = MutableStateFlow<List<CompanyRequest>>(emptyList())
+    val companyRequests: StateFlow<List<CompanyRequest>> = _companyRequests.asStateFlow()
+
+    private val _companiesLoading = MutableStateFlow(false)
+    val companiesLoading: StateFlow<Boolean> = _companiesLoading.asStateFlow()
+
+    private val _initialCloudReady = MutableStateFlow(initialUserId.isNullOrBlank() || !networkMonitor.isCurrentlyOnline())
+    val initialCloudReady: StateFlow<Boolean> = _initialCloudReady.asStateFlow()
 
     val isOnline: StateFlow<Boolean> = networkMonitor.isOnline
         .stateIn(
@@ -126,6 +156,28 @@ class PayslipViewModel(
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = SyncMetadataEntity()
         )
+
+    val linkedCompany: StateFlow<CompanyProfile?> = combine(config, _companies) { cfg, catalog ->
+        CompanyDirectoryHelper.findLinkedCompany(cfg, catalog)
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = null
+    )
+
+    val needsOnboarding: StateFlow<Boolean> = combine(
+        config,
+        payslips,
+        isAdmin,
+        _initialCloudReady
+    ) { cfg, slips, admin, ready ->
+        if (!ready) false
+        else CompanyDirectoryHelper.needsRegistrationCompletion(cfg, slips.size, admin)
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = false
+    )
 
     val syncUiState: StateFlow<SyncUiState> = combine(
         activeUserId,
@@ -279,11 +331,41 @@ class PayslipViewModel(
         }
         startBackgroundSyncObserver()
         startLiveWebSyncListener()
+        startCompanyDirectoryObserver()
         // Defer optional online holiday refresh so app startup has zero network delay
         viewModelScope.launch {
             delay(1800L)
             if (isOnline.value) {
                 ensureHolidaysSyncedForYear(initialYear, forceRefresh = false)
+            }
+        }
+    }
+
+    private fun startCompanyDirectoryObserver() {
+        viewModelScope.launch {
+            combine(activeUserId, isOnline, isAdmin) { uid, online, admin ->
+                Triple(uid, online, admin)
+            }.collect { (uid, online, admin) ->
+                if (uid.isNullOrBlank() || !online) return@collect
+                refreshCompaniesAndRequestsInternal(uid = uid, admin = admin)
+            }
+        }
+        // Auto-sync Admin-updated company rules into the active PayrollConfig while preserving personal fields
+        viewModelScope.launch {
+            combine(config, _companies) { cfg, catalog ->
+                Pair(cfg, catalog)
+            }.collect { (cfg, catalog) ->
+                val linked = CompanyDirectoryHelper.findLinkedCompany(cfg, catalog) ?: return@collect
+                if (CompanyDirectoryHelper.hasCompanyRuleChanges(cfg, linked)) {
+                    val updated = CompanyDirectoryHelper.applyCompanyRulesToConfig(cfg, linked)
+                    repository.savePayrollConfig(updated, markDirty = true)
+                    _autoSyncBdHolidays.value = linked.autoSyncBdHolidays
+                    _snackbarMessage.value = "Company payroll rules updated automatically"
+                } else {
+                    if (_autoSyncBdHolidays.value != linked.autoSyncBdHolidays) {
+                        _autoSyncBdHolidays.value = linked.autoSyncBdHolidays
+                    }
+                }
             }
         }
     }
@@ -306,9 +388,12 @@ class PayslipViewModel(
             }.collect { (uid, online, meta) ->
                 if (uid.isNullOrBlank() || !online) return@collect
                 if (meta.hasPendingChanges) {
+                    _initialCloudReady.value = true
                     scheduleDebouncedBackgroundPush(uid)
                 } else if (meta.lastSyncedUserId != uid) {
                     pullCloudCacheInBackground(uid)
+                } else {
+                    _initialCloudReady.value = true
                 }
             }
         }
@@ -407,12 +492,16 @@ class PayslipViewModel(
                         )
                         repository.markSynced(uid)
                     } else {
-                        // Brand-new cloud account: upload local Room cache so PayTrack-Web sees it immediately
-                        pushLocalCacheLocked(uid = uid, userInitiated = false)
+                        // Brand-new cloud account: upload local Room cache only if already configured
+                        val localCfg = repository.getPayrollConfigOnce()
+                        if (localCfg.basicSalary > 0.0 || localCfg.companyName.isNotBlank()) {
+                            pushLocalCacheLocked(uid = uid, userInitiated = false)
+                        }
                     }
                 }
             } finally {
                 isSyncingNow.value = false
+                _initialCloudReady.value = true
             }
         }
     }
@@ -504,15 +593,24 @@ class PayslipViewModel(
         }
     }
 
-    fun onAuthUserChanged(userId: String?, displayName: String) {
+    fun onAuthUserChanged(
+        userId: String?,
+        displayName: String,
+        email: String = "",
+        emailVerified: Boolean = false
+    ) {
+        activeUserEmail.value = email
+        activeEmailVerified.value = emailVerified
         if (userId == null) {
             activeUserId.value = null
+            _initialCloudReady.value = true
             return
         }
         viewModelScope.launch {
             syncMutex.withLock {
                 val meta = repository.getSyncMetadataOnce()
                 if (meta.lastSyncedUserId.isNotBlank() && meta.lastSyncedUserId != userId) {
+                    _initialCloudReady.value = false
                     repository.resetForAccountSwitch(displayName)
                 } else if (displayName.isNotBlank()) {
                     val cfg = repository.getPayrollConfigOnce()
@@ -522,6 +620,209 @@ class PayslipViewModel(
                 }
             }
             activeUserId.value = userId
+        }
+    }
+
+    // --- Company Directory, 2-Step Onboarding & Admin Console ---
+
+    fun refreshCompaniesAndRequests() {
+        val uid = activeUserId.value ?: return
+        if (!isOnline.value) return
+        viewModelScope.launch {
+            refreshCompaniesAndRequestsInternal(uid = uid, admin = isAdmin.value)
+        }
+    }
+
+    private suspend fun refreshCompaniesAndRequestsInternal(uid: String, admin: Boolean) {
+        _companiesLoading.value = true
+        try {
+            val cloudRepo = cloudRepositoryProvider()
+            cloudRepo.fetchCompanies(includeArchived = admin).onSuccess { list ->
+                _companies.value = list
+                CompanyDirectoryHelper.saveCachedCompanies(appContext, list)
+            }
+            cloudRepo.fetchCompanyRequests(isAdmin = admin, userId = uid).onSuccess { reqs ->
+                _companyRequests.value = reqs
+            }
+        } finally {
+            _companiesLoading.value = false
+        }
+    }
+
+    fun completeOnboarding(payload: RegistrationPayload) {
+        viewModelScope.launch {
+            val current = repository.getPayrollConfigOnce()
+            val updated = CompanyDirectoryHelper.buildConfigFromRegistration(current, payload)
+                .copy(githubRepo = BuildConfig.GITHUB_RELEASE_REPO)
+            repository.savePayrollConfig(updated, markDirty = true)
+            if (payload.companyChoice.isListed && payload.companyChoice.company != null) {
+                _autoSyncBdHolidays.value = payload.companyChoice.company.autoSyncBdHolidays
+            }
+            if (!payload.companyChoice.isListed && payload.companyChoice.submitRequest) {
+                val uid = activeUserId.value
+                if (!uid.isNullOrBlank() && isOnline.value) {
+                    cloudRepositoryProvider().submitCompanyRequest(
+                        companyName = payload.companyChoice.customCompanyName,
+                        suggestedCycleStartDay = payload.companyChoice.suggestedCycleStartDay,
+                        suggestedWeeklyOffDay = payload.companyChoice.suggestedWeeklyOffDay,
+                        note = payload.companyChoice.requestNote,
+                        requestedByUid = uid,
+                        requestedByName = payload.employee.employeeName.ifBlank { initialDisplayName }
+                    ).onSuccess { created ->
+                        _companyRequests.value = listOf(created) + _companyRequests.value
+                    }
+                }
+            }
+            _snackbarMessage.value = "Profile saved"
+        }
+    }
+
+    fun selectListedCompany(company: CompanyProfile) {
+        viewModelScope.launch {
+            val current = repository.getPayrollConfigOnce()
+            val updated = CompanyDirectoryHelper.applyCompanyRulesToConfig(current, company)
+                .copy(githubRepo = BuildConfig.GITHUB_RELEASE_REPO)
+            repository.savePayrollConfig(updated, markDirty = true)
+            _autoSyncBdHolidays.value = company.autoSyncBdHolidays
+            _snackbarMessage.value = "Switched to ${company.name}"
+        }
+    }
+
+    fun switchToCustomCompanyMode(
+        customCompanyName: String,
+        suggestedCycleStartDay: Int,
+        suggestedWeeklyOffDay: String,
+        submitRequest: Boolean,
+        requestNote: String
+    ) {
+        viewModelScope.launch {
+            val current = repository.getPayrollConfigOnce()
+            val updated = current.copy(
+                companyId = "",
+                companyName = customCompanyName.trim().take(100),
+                cycleStartDay = suggestedCycleStartDay.coerceIn(1, 28),
+                weeklyOffDay = suggestedWeeklyOffDay,
+                githubRepo = BuildConfig.GITHUB_RELEASE_REPO
+            )
+            repository.savePayrollConfig(updated, markDirty = true)
+            if (submitRequest) {
+                val uid = activeUserId.value
+                if (!uid.isNullOrBlank() && isOnline.value) {
+                    cloudRepositoryProvider().submitCompanyRequest(
+                        companyName = customCompanyName,
+                        suggestedCycleStartDay = suggestedCycleStartDay,
+                        suggestedWeeklyOffDay = suggestedWeeklyOffDay,
+                        note = requestNote,
+                        requestedByUid = uid,
+                        requestedByName = current.employeeName.ifBlank { initialDisplayName }
+                    ).onSuccess { created ->
+                        _companyRequests.value = listOf(created) + _companyRequests.value
+                    }
+                }
+            }
+            _snackbarMessage.value = "Custom Mode enabled"
+        }
+    }
+
+    fun submitCompanyRequest(
+        companyName: String,
+        suggestedCycleStartDay: Int,
+        suggestedWeeklyOffDay: String,
+        note: String,
+        onComplete: (Result<CompanyRequest>) -> Unit = {}
+    ) {
+        val uid = activeUserId.value
+        if (uid.isNullOrBlank()) {
+            onComplete(Result.failure(IllegalStateException("Sign in first.")))
+            return
+        }
+        viewModelScope.launch {
+            val current = repository.getPayrollConfigOnce()
+            val res = cloudRepositoryProvider().submitCompanyRequest(
+                companyName = companyName,
+                suggestedCycleStartDay = suggestedCycleStartDay,
+                suggestedWeeklyOffDay = suggestedWeeklyOffDay,
+                note = note,
+                requestedByUid = uid,
+                requestedByName = current.employeeName.ifBlank { initialDisplayName }
+            )
+            res.onSuccess { created ->
+                _companyRequests.value = listOf(created) + _companyRequests.value
+                _snackbarMessage.value = "Company request submitted"
+            }.onFailure { err ->
+                _snackbarMessage.value = err.message ?: "Could not submit request"
+            }
+            onComplete(res)
+        }
+    }
+
+    fun adminSaveCompany(
+        company: CompanyProfile,
+        approvingRequestId: String? = null,
+        onComplete: (Result<CompanyProfile>) -> Unit = {}
+    ) {
+        if (!isAdmin.value) {
+            onComplete(Result.failure(IllegalAccessException("Admin access required.")))
+            return
+        }
+        viewModelScope.launch {
+            val cloudRepo = cloudRepositoryProvider()
+            val res = cloudRepo.saveCompany(company)
+            res.onSuccess { saved ->
+                val merged = (_companies.value.filterNot { it.id == saved.id } + saved)
+                    .sortedBy { it.name.lowercase() }
+                _companies.value = merged
+                CompanyDirectoryHelper.saveCachedCompanies(appContext, merged)
+
+                if (!approvingRequestId.isNullOrBlank()) {
+                    cloudRepo.updateCompanyRequestStatus(
+                        requestId = approvingRequestId,
+                        status = CompanyRequestStatus.APPROVED,
+                        linkedCompanyId = saved.id
+                    ).onSuccess {
+                        _companyRequests.value = _companyRequests.value.map { req ->
+                            if (req.id == approvingRequestId) {
+                                req.copy(status = CompanyRequestStatus.APPROVED, linkedCompanyId = saved.id)
+                            } else req
+                        }
+                    }
+                }
+                _snackbarMessage.value = "Company saved"
+            }.onFailure { err ->
+                _snackbarMessage.value = err.message ?: "Failed to save company"
+            }
+            onComplete(res)
+        }
+    }
+
+    fun adminToggleCompanyActive(company: CompanyProfile) {
+        if (!isAdmin.value) return
+        adminSaveCompany(company.copy(isActive = !company.isActive))
+    }
+
+    fun adminDeclineCompanyRequest(requestId: String) {
+        if (!isAdmin.value) return
+        viewModelScope.launch {
+            cloudRepositoryProvider().updateCompanyRequestStatus(
+                requestId = requestId,
+                status = CompanyRequestStatus.REJECTED,
+                linkedCompanyId = ""
+            ).onSuccess {
+                _companyRequests.value = _companyRequests.value.map { req ->
+                    if (req.id == requestId) req.copy(status = CompanyRequestStatus.REJECTED) else req
+                }
+                _snackbarMessage.value = "Request declined"
+            }
+        }
+    }
+
+    fun adminDeleteCompanyRequest(requestId: String) {
+        if (!isAdmin.value) return
+        viewModelScope.launch {
+            cloudRepositoryProvider().deleteCompanyRequest(requestId).onSuccess {
+                _companyRequests.value = _companyRequests.value.filterNot { it.id == requestId }
+                _snackbarMessage.value = "Request removed"
+            }
         }
     }
 
@@ -1095,20 +1396,26 @@ class PayslipViewModel(
     }
 
     class Factory(
+        private val appContext: Context,
         private val repository: PayslipRepository,
         private val cloudRepositoryProvider: () -> CloudBackupRepository,
         private val networkMonitor: NetworkMonitor,
         private val initialUserId: String?,
-        private val initialDisplayName: String
+        private val initialDisplayName: String,
+        private val initialUserEmail: String = "",
+        private val initialEmailVerified: Boolean = false
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             return PayslipViewModel(
+                appContext = appContext.applicationContext,
                 repository = repository,
                 cloudRepositoryProvider = cloudRepositoryProvider,
                 networkMonitor = networkMonitor,
                 initialUserId = initialUserId,
-                initialDisplayName = initialDisplayName
+                initialDisplayName = initialDisplayName,
+                initialUserEmail = initialUserEmail,
+                initialEmailVerified = initialEmailVerified
             ) as T
         }
     }

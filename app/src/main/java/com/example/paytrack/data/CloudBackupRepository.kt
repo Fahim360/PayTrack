@@ -152,10 +152,13 @@ class CloudBackupRepository(private val db: FirebaseFirestore) {
             val existingSnap = docRef.get().await()
 
             val commonFields = mapOf(
+                "companyId" to config.companyId.trim().take(100),
                 "companyName" to config.companyName.take(100),
                 "employeeName" to config.employeeName.take(100),
                 "employeeId" to config.employeeId.take(60),
+                "section" to config.section.take(80),
                 "designation" to config.designation.take(100),
+                "payGroup" to config.payGroup.take(80),
                 "currencySymbol" to safeCurrency,
                 "basicSalary" to config.basicSalary.coerceAtLeast(0.0),
                 "houseRent" to config.houseRent.coerceAtLeast(0.0),
@@ -175,14 +178,31 @@ class CloudBackupRepository(private val db: FirebaseFirestore) {
                 "updatedAt" to FieldValue.serverTimestamp()
             )
 
-            if (existingSnap.exists()) {
-                docRef.update(commonFields).await()
-            } else {
-                val createPayload = commonFields + mapOf(
-                    "userId" to uid,
-                    "createdAt" to FieldValue.serverTimestamp()
-                )
-                docRef.set(createPayload).await()
+            try {
+                if (existingSnap.exists()) {
+                    docRef.update(commonFields).await()
+                } else {
+                    val createPayload = commonFields + mapOf(
+                        "userId" to uid,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                    docRef.set(createPayload).await()
+                }
+            } catch (writeErr: FirebaseFirestoreException) {
+                if (writeErr.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                    val legacyFields = commonFields - setOf("companyId", "section", "payGroup")
+                    if (existingSnap.exists()) {
+                        docRef.update(legacyFields).await()
+                    } else {
+                        val createPayload = legacyFields + mapOf(
+                            "userId" to uid,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                        docRef.set(createPayload).await()
+                    }
+                } else {
+                    throw writeErr
+                }
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -580,6 +600,291 @@ class CloudBackupRepository(private val db: FirebaseFirestore) {
             handleFirestoreError(e, OperationType.GET, basePath)
             Result.failure(e)
         }
+    }
+
+    // --- Company Directory & Company Requests (Synced with PayTrack-Web) ---
+
+    suspend fun fetchCompanies(includeArchived: Boolean = false): Result<List<CompanyProfile>> {
+        val path = "companies"
+        return try {
+            val col = db.collection(path)
+            val snap = if (includeArchived) {
+                col.get().await()
+            } else {
+                col.whereEqualTo("isActive", true).get().await()
+            }
+            val list = snap.documents.mapNotNull { doc ->
+                val data = doc.data ?: return@mapNotNull null
+                val name = (data["name"] as? String)?.trim().orEmpty()
+                if (name.isEmpty()) return@mapNotNull null
+                val rawGroups = (data["payGroups"] as? List<*>)
+                    ?.mapNotNull { (it as? String)?.trim()?.take(40) }
+                    ?.filter { it.isNotEmpty() }
+                    ?.take(20)
+                    ?: emptyList()
+                CompanyProfile(
+                    id = doc.id,
+                    name = name,
+                    currencySymbol = (data["currencySymbol"] as? String)?.trim()?.ifEmpty { "৳" } ?: "৳",
+                    cycleStartDay = ((data["cycleStartDay"] as? Number)?.toInt() ?: 1).coerceIn(1, 28),
+                    weeklyOffDay = when (data["weeklyOffDay"] as? String) {
+                        "SATURDAY" -> "SATURDAY"
+                        "SUNDAY" -> "SUNDAY"
+                        else -> "FRIDAY"
+                    },
+                    otDivisor = ((data["otDivisor"] as? Number)?.toDouble() ?: 0.0).coerceAtLeast(0.0),
+                    customOtRate = ((data["customOtRate"] as? Number)?.toDouble() ?: 0.0).coerceAtLeast(0.0),
+                    absentRule = when (data["absentRule"] as? String) {
+                        "BASIC_30_DAYS" -> "BASIC_30_DAYS"
+                        "GROSS_CYCLE_DAYS" -> "GROSS_CYCLE_DAYS"
+                        "GROSS_30_DAYS" -> "GROSS_30_DAYS"
+                        else -> "BASIC_CYCLE_DAYS"
+                    },
+                    transportMode = if (data["transportMode"] == "MONTHLY") "MONTHLY" else "DAILY",
+                    transportRate = ((data["transportRate"] as? Number)?.toDouble() ?: 0.0).coerceAtLeast(0.0),
+                    foodMode = if (data["foodMode"] == "MONTHLY") "MONTHLY" else "DAILY",
+                    foodRate = ((data["foodRate"] as? Number)?.toDouble() ?: 0.0).coerceAtLeast(0.0),
+                    attendanceBonus = ((data["attendanceBonus"] as? Number)?.toDouble() ?: 0.0).coerceAtLeast(0.0),
+                    autoSyncBdHolidays = (data["autoSyncBdHolidays"] as? Boolean) ?: true,
+                    payGroups = rawGroups,
+                    isActive = (data["isActive"] as? Boolean) ?: true,
+                    createdAt = timestampToMillis(data["createdAt"]),
+                    updatedAt = timestampToMillis(data["updatedAt"])
+                )
+            }.sortedBy { it.name.lowercase() }
+            Result.success(list)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveCompany(input: CompanyProfile): Result<CompanyProfile> {
+        val companyId = input.id.trim().ifEmpty { CompanyDirectoryHelper.slugifyCompanyId(input.name) }
+        val path = "companies/$companyId"
+        return try {
+            requireUserId()
+            val cleanName = input.name.trim().take(100)
+            require(cleanName.length >= 2) { "Company name must be at least 2 characters." }
+            val cleanCurrency = input.currencySymbol.trim().take(8).ifEmpty { "৳" }
+            val safeCycle = input.cycleStartDay.coerceIn(1, 28)
+            val safeWeeklyOff = if (input.weeklyOffDay in setOf("FRIDAY", "SATURDAY", "SUNDAY")) input.weeklyOffDay else "FRIDAY"
+            val safeAbsentRule = if (input.absentRule in setOf("BASIC_CYCLE_DAYS", "BASIC_30_DAYS", "GROSS_CYCLE_DAYS", "GROSS_30_DAYS")) {
+                input.absentRule
+            } else {
+                "BASIC_CYCLE_DAYS"
+            }
+            val safeTransportMode = if (input.transportMode == "MONTHLY") "MONTHLY" else "DAILY"
+            val safeFoodMode = if (input.foodMode == "MONTHLY") "MONTHLY" else "DAILY"
+            val cleanGroups = input.payGroups.map { it.trim().take(40) }.filter { it.isNotEmpty() }.take(20)
+
+            val docRef = db.collection("companies").document(companyId)
+            val existingSnap = docRef.get().await()
+
+            val mutableFields = mapOf(
+                "name" to cleanName,
+                "currencySymbol" to cleanCurrency,
+                "cycleStartDay" to safeCycle.toLong(),
+                "weeklyOffDay" to safeWeeklyOff,
+                "otDivisor" to input.otDivisor.coerceAtLeast(0.0),
+                "customOtRate" to input.customOtRate.coerceAtLeast(0.0),
+                "absentRule" to safeAbsentRule,
+                "transportMode" to safeTransportMode,
+                "transportRate" to input.transportRate.coerceAtLeast(0.0),
+                "foodMode" to safeFoodMode,
+                "foodRate" to input.foodRate.coerceAtLeast(0.0),
+                "attendanceBonus" to input.attendanceBonus.coerceAtLeast(0.0),
+                "autoSyncBdHolidays" to input.autoSyncBdHolidays,
+                "payGroups" to cleanGroups,
+                "isActive" to input.isActive,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+
+            if (existingSnap.exists()) {
+                docRef.update(mutableFields).await()
+            } else {
+                docRef.set(mutableFields + ("createdAt" to FieldValue.serverTimestamp())).await()
+            }
+
+            val now = System.currentTimeMillis()
+            Result.success(
+                input.copy(
+                    id = companyId,
+                    name = cleanName,
+                    currencySymbol = cleanCurrency,
+                    cycleStartDay = safeCycle,
+                    weeklyOffDay = safeWeeklyOff,
+                    absentRule = safeAbsentRule,
+                    transportMode = safeTransportMode,
+                    foodMode = safeFoodMode,
+                    payGroups = cleanGroups,
+                    createdAt = if (existingSnap.exists()) timestampToMillis(existingSnap.get("createdAt")) else now,
+                    updatedAt = now
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteCompany(companyId: String): Result<Unit> {
+        val path = "companies/$companyId"
+        return try {
+            requireUserId()
+            db.collection("companies").document(companyId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchCompanyRequests(isAdmin: Boolean, userId: String): Result<List<CompanyRequest>> {
+        val path = "company_requests"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Authenticated user mismatch" }
+            val col = db.collection(path)
+            val snap = if (isAdmin) {
+                col.get().await()
+            } else {
+                col.whereEqualTo("requestedByUid", uid).get().await()
+            }
+            val list = snap.documents.mapNotNull { doc ->
+                val data = doc.data ?: return@mapNotNull null
+                CompanyRequest(
+                    id = doc.id,
+                    companyName = (data["companyName"] as? String)?.trim().orEmpty(),
+                    suggestedCycleStartDay = ((data["suggestedCycleStartDay"] as? Number)?.toInt() ?: 1).coerceIn(1, 28),
+                    suggestedWeeklyOffDay = when (data["suggestedWeeklyOffDay"] as? String) {
+                        "SATURDAY" -> "SATURDAY"
+                        "SUNDAY" -> "SUNDAY"
+                        else -> "FRIDAY"
+                    },
+                    note = (data["note"] as? String).orEmpty(),
+                    requestedByUid = (data["requestedByUid"] as? String).orEmpty(),
+                    requestedByName = (data["requestedByName"] as? String).orEmpty(),
+                    status = CompanyRequestStatus.fromRaw(data["status"] as? String),
+                    linkedCompanyId = (data["linkedCompanyId"] as? String).orEmpty(),
+                    createdAt = timestampToMillis(data["createdAt"]),
+                    updatedAt = timestampToMillis(data["updatedAt"])
+                )
+            }.sortedByDescending { it.createdAt }
+            Result.success(list)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun submitCompanyRequest(
+        companyName: String,
+        suggestedCycleStartDay: Int,
+        suggestedWeeklyOffDay: String,
+        note: String,
+        requestedByUid: String,
+        requestedByName: String
+    ): Result<CompanyRequest> {
+        val requestId = CompanyDirectoryHelper.createCompanyRequestId()
+        val path = "company_requests/$requestId"
+        return try {
+            val uid = requireUserId()
+            check(uid == requestedByUid) { "Authenticated user mismatch" }
+            val cleanName = companyName.trim().take(100)
+            require(cleanName.length >= 2) { "Company name must be at least 2 characters." }
+            val safeCycle = suggestedCycleStartDay.coerceIn(1, 28)
+            val safeOff = if (suggestedWeeklyOffDay in setOf("FRIDAY", "SATURDAY", "SUNDAY")) suggestedWeeklyOffDay else "FRIDAY"
+            val cleanNote = note.trim().take(400)
+            val cleanRequesterName = requestedByName.trim().take(100)
+
+            val payload = mapOf(
+                "companyName" to cleanName,
+                "suggestedCycleStartDay" to safeCycle.toLong(),
+                "suggestedWeeklyOffDay" to safeOff,
+                "note" to cleanNote,
+                "requestedByUid" to uid,
+                "requestedByName" to cleanRequesterName,
+                "status" to "PENDING",
+                "linkedCompanyId" to "",
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("company_requests").document(requestId).set(payload).await()
+            val now = System.currentTimeMillis()
+            Result.success(
+                CompanyRequest(
+                    id = requestId,
+                    companyName = cleanName,
+                    suggestedCycleStartDay = safeCycle,
+                    suggestedWeeklyOffDay = safeOff,
+                    note = cleanNote,
+                    requestedByUid = uid,
+                    requestedByName = cleanRequesterName,
+                    status = CompanyRequestStatus.PENDING,
+                    linkedCompanyId = "",
+                    createdAt = now,
+                    updatedAt = now
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateCompanyRequestStatus(
+        requestId: String,
+        status: CompanyRequestStatus,
+        linkedCompanyId: String = ""
+    ): Result<Unit> {
+        val path = "company_requests/$requestId"
+        return try {
+            requireUserId()
+            db.collection("company_requests").document(requestId).update(
+                mapOf(
+                    "status" to status.name,
+                    "linkedCompanyId" to linkedCompanyId.trim().take(128),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteCompanyRequest(requestId: String): Result<Unit> {
+        val path = "company_requests/$requestId"
+        return try {
+            requireUserId()
+            db.collection("company_requests").document(requestId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    private fun timestampToMillis(raw: Any?): Long = when (raw) {
+        is com.google.firebase.Timestamp -> raw.toDate().time
+        is Number -> raw.toLong()
+        else -> System.currentTimeMillis()
     }
 }
 

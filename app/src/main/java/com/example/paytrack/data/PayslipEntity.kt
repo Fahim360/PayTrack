@@ -10,10 +10,13 @@ import kotlin.math.roundToLong
 @Entity(tableName = "payroll_config")
 data class PayrollConfigEntity(
     @PrimaryKey val id: Int = 1,
+    val companyId: String = "",
     val companyName: String = "",
     val employeeName: String = "",
     val employeeId: String = "",
+    val section: String = "",
     val designation: String = "",
+    val payGroup: String = "",
     val currencySymbol: String = "৳",
     val basicSalary: Double = 0.00,
     val houseRent: Double = 0.00,

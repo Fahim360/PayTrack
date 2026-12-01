@@ -30,10 +30,13 @@ object PayTrackJsonBackup {
         root.put("exportedAt", System.currentTimeMillis())
 
         val cfgJson = JSONObject().apply {
+            put("companyId", config.companyId)
             put("companyName", config.companyName)
             put("employeeName", config.employeeName)
             put("employeeId", config.employeeId)
+            put("section", config.section)
             put("designation", config.designation)
+            put("payGroup", config.payGroup)
             put("currencySymbol", config.currencySymbol)
             put("basicSalary", config.basicSalary)
             put("houseRent", config.houseRent)
@@ -174,10 +177,13 @@ object PayTrackJsonBackup {
             val fMode = if (c.optString("foodMode", fallbackConfig.foodMode) == "MONTHLY") "MONTHLY" else "DAILY"
             PayrollConfigEntity(
                 id = 1,
+                companyId = c.optString("companyId", fallbackConfig.companyId).trim().take(100),
                 companyName = c.optString("companyName", fallbackConfig.companyName).take(100),
                 employeeName = c.optString("employeeName", fallbackConfig.employeeName).take(100),
                 employeeId = c.optString("employeeId", fallbackConfig.employeeId).take(60),
+                section = c.optString("section", fallbackConfig.section).take(80),
                 designation = c.optString("designation", fallbackConfig.designation).take(100),
+                payGroup = c.optString("payGroup", fallbackConfig.payGroup).take(80),
                 currencySymbol = c.optString("currencySymbol", fallbackConfig.currencySymbol).ifBlank { "৳" }.take(8),
                 basicSalary = c.optDouble("basicSalary", fallbackConfig.basicSalary).coerceAtLeast(0.0),
                 houseRent = c.optDouble("houseRent", fallbackConfig.houseRent).coerceAtLeast(0.0),
