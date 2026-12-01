@@ -2,18 +2,25 @@ name: Release PayTrack APK
 
 on:
   push:
+    branches:
+      - main
+      - master
     tags:
       - "v*"
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (no spaces, e.g. v1.0.1 or v1.1.0)"
-        required: true
-        default: "v1.0.1"
+        description: "Optional release tag (leave blank to auto-bump, e.g. v1.0.1 or v2.1.1)"
+        required: false
+        default: ""
         type: string
 
 permissions:
   contents: write
+
+concurrency:
+  group: paytrack-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 jobs:
   build-and-release:
@@ -22,6 +29,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -69,22 +78,70 @@ jobs:
           SHA1=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -m1 "SHA1:" | awk '{print $2}')
           echo "Verified signing keystore SHA-1: $SHA1"
 
-      - name: Compute versionName and versionCode from release tag
+      - name: Compute release tag, versionName, and versionCode
         id: version
         env:
-          RAW_TAG: ${{ inputs.tag || github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          SAFE_TAG=$(printf '%s' "$RAW_TAG" | sed -E 's/^[[:space:]]+|[[:space:]]+$//g; s/[[:space:]]+/-/g')
-          VER_MATCH=$(printf '%s' "$RAW_TAG" | grep -oE '[0-9]+(\.[0-9]+){1,2}' | head -n1 || true)
-          CLEAN_VER="${VER_MATCH:-1.0.1}"
-          IFS='.' read -r MAJOR MINOR PATCH <<< "$CLEAN_VER"
-          MAJOR=${MAJOR:-1}
-          MINOR=${MINOR:-0}
-          PATCH=${PATCH:-0}
+          bump_version() {
+            local major=$1
+            local minor=$2
+            local patch=$3
+            if [ "$patch" -lt 9 ]; then
+              patch=$((patch + 1))
+            elif [ "$minor" -lt 9 ]; then
+              minor=$((minor + 1))
+              patch=1
+            else
+              major=$((major + 1))
+              minor=1
+              patch=1
+            fi
+            echo "$major $minor $patch"
+          }
+
+          TRIMMED_INPUT=$(printf '%s' "$INPUT_TAG" | sed -E 's/^[[:space:]]+|[[:space:]]+$//g')
+
+          if [ -n "$TRIMMED_INPUT" ] || [ "$REF_TYPE" = "tag" ]; then
+            RAW_TAG="${TRIMMED_INPUT:-$REF_NAME}"
+            SAFE_TAG=$(printf '%s' "$RAW_TAG" | sed -E 's/^[[:space:]]+|[[:space:]]+$//g; s/[[:space:]]+/-/g')
+            VER_MATCH=$(printf '%s' "$RAW_TAG" | grep -oE '[0-9]+(\.[0-9]+){1,2}' | head -n1 || true)
+            CLEAN_VER="${VER_MATCH:-1.0.1}"
+            IFS='.' read -r MAJOR MINOR PATCH <<< "$CLEAN_VER"
+            MAJOR=$((10#${MAJOR:-1}))
+            MINOR=$((10#${MINOR:-0}))
+            PATCH=$((10#${PATCH:-0}))
+          else
+            git fetch --tags --force >/dev/null 2>&1 || true
+            LATEST_TAG=$(git tag -l 'v*' --sort=-v:refname | grep -E '^v[0-9]+(\.[0-9]+){1,2}$' | head -n1 || true)
+            if [ -z "$LATEST_TAG" ]; then
+              MAJOR=1
+              MINOR=0
+              PATCH=1
+            else
+              LATEST_VER="${LATEST_TAG#v}"
+              IFS='.' read -r MAJOR MINOR PATCH <<< "$LATEST_VER"
+              MAJOR=$((10#${MAJOR:-1}))
+              MINOR=$((10#${MINOR:-0}))
+              PATCH=$((10#${PATCH:-0}))
+              read -r MAJOR MINOR PATCH <<< "$(bump_version "$MAJOR" "$MINOR" "$PATCH")"
+            fi
+
+            while git rev-parse -q --verify "refs/tags/v${MAJOR}.${MINOR}.${PATCH}" >/dev/null 2>&1; do
+              read -r MAJOR MINOR PATCH <<< "$(bump_version "$MAJOR" "$MINOR" "$PATCH")"
+            done
+
+            CLEAN_VER="${MAJOR}.${MINOR}.${PATCH}"
+            SAFE_TAG="v${CLEAN_VER}"
+          fi
+
           VERSION_CODE=$((MAJOR * 10000 + MINOR * 100 + PATCH))
           if [ "$VERSION_CODE" -lt 1 ]; then
             VERSION_CODE=1
           fi
+
           echo "safe_tag=$SAFE_TAG" >> "$GITHUB_OUTPUT"
           echo "version_name=$CLEAN_VER" >> "$GITHUB_OUTPUT"
           echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
@@ -109,6 +166,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.safe_tag }}
+          target_commitish: ${{ github.sha }}
           name: PayTrack ${{ steps.version.outputs.safe_tag }}
           generate_release_notes: true
           files: |
