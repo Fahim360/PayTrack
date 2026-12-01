@@ -3,9 +3,12 @@ package com.example.paytrack.ui
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
+import android.net.Uri
 import android.util.Log
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -61,6 +64,8 @@ import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import com.example.paytrack.R
+import com.example.paytrack.data.AppLanguage
+import com.example.paytrack.data.PayTrackI18n
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -199,7 +204,8 @@ fun signOut(
 fun GoogleSignInButton(
     onAuthSuccess: () -> Unit,
     onAuthError: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    lang: AppLanguage = AppLanguage.EN
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -242,7 +248,7 @@ fun GoogleSignInButton(
             )
         } else {
             Text(
-                text = stringResource(R.string.sign_in_with_google),
+                text = PayTrackI18n.tr(lang, "auth.signInGoogle"),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold
             )
@@ -252,6 +258,8 @@ fun GoogleSignInButton(
 
 @Composable
 fun AuthScreen(
+    lang: AppLanguage = AppLanguage.EN,
+    onToggleLanguage: () -> Unit = {},
     isDarkTheme: Boolean = false,
     onToggleDarkTheme: () -> Unit = {},
     onAuthSuccess: () -> Unit
@@ -271,6 +279,14 @@ fun AuthScreen(
         )
     }
 
+    fun openExternalUrl(url: String) {
+        try {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (_: Exception) {
+            // Ignore if no browser installed
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -286,17 +302,36 @@ fun AuthScreen(
             .padding(24.dp),
         contentAlignment = Alignment.Center
     ) {
-        IconButton(
-            onClick = onToggleDarkTheme,
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .testTag("auth_theme_toggle_button")
+        Row(
+            modifier = Modifier.align(Alignment.TopEnd),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Icon(
-                imageVector = if (isDarkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
-                contentDescription = if (isDarkTheme) "Switch to Light Mode" else "Switch to Dark Mode",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.8f),
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier
+                    .clickable { onToggleLanguage() }
+                    .testTag("auth_language_toggle_button")
+            ) {
+                Text(
+                    text = if (lang == AppLanguage.EN) "বাং" else "EN",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                )
+            }
+            IconButton(
+                onClick = onToggleDarkTheme,
+                modifier = Modifier.testTag("auth_theme_toggle_button")
+            ) {
+                Icon(
+                    imageVector = if (isDarkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
+                    contentDescription = if (isDarkTheme) PayTrackI18n.tr(lang, "header.switchToLight") else PayTrackI18n.tr(lang, "header.switchToDark"),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
         Card(
             shape = RoundedCornerShape(28.dp),
@@ -332,14 +367,14 @@ fun AuthScreen(
                 )
 
                 Text(
-                    text = stringResource(R.string.auth_tagline),
+                    text = PayTrackI18n.tr(lang, "auth.tagline"),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     textAlign = TextAlign.Center
                 )
 
                 Text(
-                    text = stringResource(R.string.auth_description),
+                    text = PayTrackI18n.tr(lang, "auth.description"),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
@@ -351,22 +386,23 @@ fun AuthScreen(
                 ) {
                     FeatureHighlightRow(
                         icon = Icons.Default.Tune,
-                        text = "Custom salary, OT & deduction rules for any company"
+                        text = PayTrackI18n.tr(lang, "auth.feat1")
                     )
                     FeatureHighlightRow(
                         icon = Icons.Default.CalendarMonth,
-                        text = "Unlimited pay-cycle calendar with auto BD holiday sync"
+                        text = PayTrackI18n.tr(lang, "auth.feat2")
                     )
                     FeatureHighlightRow(
                         icon = Icons.Default.CloudDone,
-                        text = "Private Google-synced cloud backup & restore"
+                        text = PayTrackI18n.tr(lang, "auth.feat3")
                     )
                 }
 
                 Spacer(modifier = Modifier.height(4.dp))
                 GoogleSignInButton(
                     onAuthSuccess = onAuthSuccess,
-                    onAuthError = { msg -> errorMessage = msg }
+                    onAuthError = { msg -> errorMessage = msg },
+                    lang = lang
                 )
 
                 if (!errorMessage.isNullOrBlank()) {
@@ -375,6 +411,36 @@ fun AuthScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.error,
                         textAlign = TextAlign.Center
+                    )
+                }
+
+                Row(
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(top = 4.dp)
+                ) {
+                    Text(
+                        text = PayTrackI18n.tr(lang, "legal.privacy"),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .clickable { openExternalUrl(PayTrackI18n.PRIVACY_POLICY_URL) }
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                            .testTag("auth_privacy_policy_link")
+                    )
+                    Text(
+                        text = "·",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = PayTrackI18n.tr(lang, "legal.terms"),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .clickable { openExternalUrl(PayTrackI18n.TERMS_OF_SERVICE_URL) }
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                            .testTag("auth_terms_link")
                     )
                 }
             }

@@ -71,6 +71,8 @@ data class PayslipEntity(
     val foodDailyRate: Double = 50.00,
     val otherAllowance: Double = 0.00,
     val attendanceBonus: Double = 0.00,
+    val oneTimeBonus: Double = 0.00,
+    val oneTimeBonusLabel: String = "",
     val printedOvertimeAmount: Double,
     val printedTransportAllowance: Double,
     val printedFoodAllowance: Double,
@@ -78,13 +80,15 @@ data class PayslipEntity(
     val printedAbsentDeduction: Double,
     val taxDeduction: Double = 0.00,
     val fixedDeduction: Double = 0.00,
+    val advanceDeduction: Double = 0.00,
+    val advanceLabel: String = "",
     val printedNetPayable: Double,
     val absentRule: String = "BASIC_CYCLE_DAYS",
     val verified: Boolean = true,
     val note: String = ""
 ) {
     val totalDeductions: Double
-        get() = PayrollCalculator.round2(printedAbsentDeduction + taxDeduction + fixedDeduction)
+        get() = PayrollCalculator.round2(printedAbsentDeduction + taxDeduction + fixedDeduction + advanceDeduction)
 }
 
 @Entity(tableName = "attendance_days")
@@ -143,12 +147,24 @@ data class PendingDeletedRevisionEntity(
     @PrimaryKey val effectiveMonthOrder: Int
 )
 
+@Entity(tableName = "monthly_adjustments")
+data class MonthlyAdjustmentEntity(
+    @PrimaryKey val monthOrder: Int, // YYYYMM
+    val bonusAmount: Double = 0.0,
+    val bonusLabel: String = "",
+    val advanceAmount: Double = 0.0,
+    val advanceLabel: String = "",
+    val updatedAtMillis: Long = System.currentTimeMillis()
+)
+
 data class CyclePayrollBreakdown(
     val basicSalary: Double,
     val houseRent: Double,
     val medicalAllowance: Double,
     val otherFixedAllowance: Double,
     val attendanceBonusEarned: Double,
+    val oneTimeBonus: Double = 0.0,
+    val oneTimeBonusLabel: String = "",
     val otRate: Double,
     val otAmount: Double,
     val transportAmount: Double,
@@ -157,9 +173,21 @@ data class CyclePayrollBreakdown(
     val absentDeduction: Double,
     val taxDeduction: Double,
     val fixedDeduction: Double,
+    val advanceDeduction: Double = 0.0,
+    val advanceLabel: String = "",
     val totalDeductions: Double,
     val netPayable: Double,
     val absentFormulaLabel: String
+)
+
+enum class MonthSaveState { UNSAVED, SAVED, OUTDATED }
+
+enum class CycleCountdownStatus { UPCOMING, ACTIVE, LAST_DAY, ENDED }
+
+data class CycleCountdownInfo(
+    val status: CycleCountdownStatus,
+    val daysLeft: Int,
+    val daysUntilStart: Int
 )
 
 data class PayCycleInfo(
@@ -250,7 +278,8 @@ object PayrollCalculator {
         workingDays: Double,
         absentDays: Double,
         lateDays: Double,
-        otHours: Double
+        otHours: Double,
+        monthlyAdjustment: MonthlyAdjustmentEntity? = null
     ): CyclePayrollBreakdown {
         val otRate = config.effectiveOtRate
         val otAmount = round2(otHours * otRate)
@@ -269,12 +298,18 @@ object PayrollCalculator {
         } else {
             0.0
         }
+        val oneTimeBonus = round2((monthlyAdjustment?.bonusAmount ?: 0.0).coerceAtLeast(0.0))
+        val oneTimeBonusLabel = monthlyAdjustment?.bonusLabel?.trim().orEmpty()
+        val advanceDeduction = round2((monthlyAdjustment?.advanceAmount ?: 0.0).coerceAtLeast(0.0))
+        val advanceLabel = monthlyAdjustment?.advanceLabel?.trim().orEmpty()
+
         val grossEarnings = round2(
             config.basicSalary +
                 config.houseRent +
                 config.medicalAllowance +
                 config.otherFixedAllowance +
                 attendanceBonusEarned +
+                oneTimeBonus +
                 otAmount +
                 transportAmount +
                 foodAmount
@@ -292,7 +327,7 @@ object PayrollCalculator {
             0.0
         }
         val fixedDed = round2(config.fixedDeduction)
-        val totalDeductions = round2(absentDeduction + taxDeduction + fixedDed)
+        val totalDeductions = round2(absentDeduction + taxDeduction + fixedDed + advanceDeduction)
         val netPayable = round2((grossEarnings - totalDeductions).coerceAtLeast(0.0))
 
         return CyclePayrollBreakdown(
@@ -301,6 +336,8 @@ object PayrollCalculator {
             medicalAllowance = config.medicalAllowance,
             otherFixedAllowance = config.otherFixedAllowance,
             attendanceBonusEarned = attendanceBonusEarned,
+            oneTimeBonus = oneTimeBonus,
+            oneTimeBonusLabel = oneTimeBonusLabel,
             otRate = otRate,
             otAmount = otAmount,
             transportAmount = transportAmount,
@@ -309,6 +346,8 @@ object PayrollCalculator {
             absentDeduction = absentDeduction,
             taxDeduction = taxDeduction,
             fixedDeduction = fixedDed,
+            advanceDeduction = advanceDeduction,
+            advanceLabel = advanceLabel,
             totalDeductions = totalDeductions,
             netPayable = netPayable,
             absentFormulaLabel = absentFormulaLabel(
@@ -320,6 +359,30 @@ object PayrollCalculator {
                 symbol = config.currencySymbol
             )
         )
+    }
+
+    fun getMonthSaveState(
+        monthOrder: Int,
+        breakdown: CyclePayrollBreakdown,
+        workingDays: Double,
+        otHours: Double,
+        absentDays: Double,
+        lateDays: Double,
+        payslips: List<PayslipEntity>
+    ): MonthSaveState {
+        val saved = payslips.firstOrNull { it.monthOrder == monthOrder } ?: return MonthSaveState.UNSAVED
+        val sameNet = kotlin.math.abs(round2(saved.printedNetPayable) - round2(breakdown.netPayable)) < 0.01
+        val sameWork = kotlin.math.abs(saved.workingDays - workingDays) < 0.001
+        val sameOt = kotlin.math.abs(round2(saved.otHours) - round2(otHours)) < 0.01
+        val sameAbs = kotlin.math.abs(saved.basicAbsentDays - absentDays) < 0.001
+        val sameLate = kotlin.math.abs(saved.lateDays - lateDays) < 0.001
+        val sameBonus = kotlin.math.abs(round2(saved.oneTimeBonus) - round2(breakdown.oneTimeBonus)) < 0.01
+        val sameAdvance = kotlin.math.abs(round2(saved.advanceDeduction) - round2(breakdown.advanceDeduction)) < 0.01
+        return if (sameNet && sameWork && sameOt && sameAbs && sameLate && sameBonus && sameAdvance) {
+            MonthSaveState.SAVED
+        } else {
+            MonthSaveState.OUTDATED
+        }
     }
 
     fun presetIndustrial26th(existingName: String = ""): PayrollConfigEntity = PayrollConfigEntity(
@@ -655,6 +718,55 @@ object PayCycleDateHelper {
             fmt.format(cal.time)
         } catch (_: Exception) {
             dateKey
+        }
+    }
+
+    fun shiftDateKey(dateKey: String, deltaDays: Int): String {
+        val cal = parseDateKey(dateKey)
+        cal.add(Calendar.DAY_OF_MONTH, deltaDays)
+        return formatDateKey(cal)
+    }
+
+    fun getCycleForDateKey(dateKey: String, cycleStartDay: Int): Pair<Int, Int> {
+        val cal = parseDateKey(dateKey)
+        val year = cal.get(Calendar.YEAR)
+        val month1Based = cal.get(Calendar.MONTH) + 1
+        val day = cal.get(Calendar.DAY_OF_MONTH)
+        val safeStart = cycleStartDay.coerceIn(1, 28)
+        return if (safeStart > 1 && day >= safeStart) {
+            shiftMonth(year, month1Based, 1)
+        } else {
+            year to month1Based
+        }
+    }
+
+    fun getWeekDatesInCycle(cycle: PayCycleInfo, anchorDateKey: String): List<String> {
+        val cycleSet = cycle.dates.toHashSet()
+        val safeAnchor = if (anchorDateKey in cycleSet) anchorDateKey else (cycle.dates.firstOrNull() ?: anchorDateKey)
+        val anchorCal = parseDateKey(safeAnchor)
+        val dowOffset = (anchorCal.get(Calendar.DAY_OF_WEEK) - Calendar.SUNDAY).coerceIn(0, 6)
+        val sundayKey = shiftDateKey(safeAnchor, -dowOffset)
+        return (0 until 7).map { shiftDateKey(sundayKey, it) }.filter { it in cycleSet }
+    }
+
+    fun getCycleDaysRemaining(cycle: PayCycleInfo, todayKey: String): CycleCountdownInfo {
+        val msPerDay = 86_400_000L
+        val start = parseDateKey(cycle.periodStart).timeInMillis
+        val end = parseDateKey(cycle.periodEnd).timeInMillis
+        val today = parseDateKey(todayKey).timeInMillis
+        if (today < start) {
+            val daysUntilStart = kotlin.math.max(1, ((start - today) / msPerDay).toInt())
+            val daysLeft = kotlin.math.max(1, ((end - start) / msPerDay).toInt() + 1)
+            return CycleCountdownInfo(CycleCountdownStatus.UPCOMING, daysLeft, daysUntilStart)
+        }
+        if (today > end) {
+            return CycleCountdownInfo(CycleCountdownStatus.ENDED, 0, 0)
+        }
+        val diff = ((end - today) / msPerDay).toInt()
+        return if (diff == 0) {
+            CycleCountdownInfo(CycleCountdownStatus.LAST_DAY, 0, 0)
+        } else {
+            CycleCountdownInfo(CycleCountdownStatus.ACTIVE, diff, 0)
         }
     }
 }

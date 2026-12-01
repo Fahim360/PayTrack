@@ -22,6 +22,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.paytrack.data.AppDatabase
+import com.example.paytrack.data.AppLanguage
 import com.example.paytrack.data.BiometricAuthHelper
 import com.example.paytrack.data.BiometricAvailability
 import com.example.paytrack.data.CloudBackupRepository
@@ -39,6 +40,8 @@ import com.google.firebase.firestore.FirebaseFirestore
 
 private const val UI_PREFS_NAME = "paytrack_ui_prefs"
 private const val KEY_DARK_THEME_OVERRIDE = "dark_theme_override" // -1 = system, 0 = light, 1 = dark
+private const val KEY_APP_LANGUAGE = "paytrack_lang_v1" // "en" or "bn"
+private const val KEY_PRIVACY_HIDDEN = "paytrack_privacy_hidden"
 
 class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -51,6 +54,12 @@ class MainActivity : FragmentActivity() {
             val systemDark = isSystemInDarkTheme()
             var darkOverride by remember {
                 mutableIntStateOf(uiPrefs.getInt(KEY_DARK_THEME_OVERRIDE, -1))
+            }
+            var lang by remember {
+                mutableStateOf(AppLanguage.fromCode(uiPrefs.getString(KEY_APP_LANGUAGE, "en")))
+            }
+            var privacyHidden by remember {
+                mutableStateOf(uiPrefs.getBoolean(KEY_PRIVACY_HIDDEN, false))
             }
             val effectiveDarkTheme = when (darkOverride) {
                 1 -> true
@@ -66,6 +75,18 @@ class MainActivity : FragmentActivity() {
                         val next = if (effectiveDarkTheme) 0 else 1
                         darkOverride = next
                         uiPrefs.edit().putInt(KEY_DARK_THEME_OVERRIDE, next).apply()
+                    },
+                    lang = lang,
+                    onToggleLanguage = {
+                        val next = lang.toggle()
+                        lang = next
+                        uiPrefs.edit().putString(KEY_APP_LANGUAGE, next.code).apply()
+                    },
+                    privacyHidden = privacyHidden,
+                    onTogglePrivacyHidden = {
+                        val next = !privacyHidden
+                        privacyHidden = next
+                        uiPrefs.edit().putBoolean(KEY_PRIVACY_HIDDEN, next).apply()
                     }
                 )
             }
@@ -77,7 +98,11 @@ class MainActivity : FragmentActivity() {
 fun AppContent(
     activity: FragmentActivity,
     isDarkTheme: Boolean,
-    onToggleDarkTheme: () -> Unit
+    onToggleDarkTheme: () -> Unit,
+    lang: AppLanguage,
+    onToggleLanguage: () -> Unit,
+    privacyHidden: Boolean,
+    onTogglePrivacyHidden: () -> Unit
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -161,6 +186,8 @@ fun AppContent(
         )
     } else if (currentUser == null) {
         AuthScreen(
+            lang = lang,
+            onToggleLanguage = onToggleLanguage,
             isDarkTheme = isDarkTheme,
             onToggleDarkTheme = onToggleDarkTheme,
             onAuthSuccess = { currentUser = Firebase.auth.currentUser }
@@ -202,6 +229,10 @@ fun AppContent(
             PayTrackScreen(
                 viewModel = viewModel,
                 isSignedIn = true,
+                lang = lang,
+                onToggleLanguage = onToggleLanguage,
+                privacyHidden = privacyHidden,
+                onTogglePrivacyHidden = onTogglePrivacyHidden,
                 isDarkTheme = isDarkTheme,
                 onToggleDarkTheme = onToggleDarkTheme,
                 biometricLockEnabled = biometricLockEnabled,

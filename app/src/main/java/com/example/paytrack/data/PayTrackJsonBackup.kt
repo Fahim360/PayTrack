@@ -8,12 +8,13 @@ data class ImportedBackupBundle(
     val config: PayrollConfigEntity?,
     val payslips: List<PayslipEntity>,
     val attendanceDays: List<AttendanceDayEntity>,
-    val revisions: List<SalaryRevisionEntity>
+    val revisions: List<SalaryRevisionEntity>,
+    val monthlyAdjustments: List<MonthlyAdjustmentEntity> = emptyList()
 )
 
 /**
  * Portable JSON backup serializer/deserializer 100% compatible with PayTrack-Web's
- * Export JSON / Import JSON format (`config`, `payslips`, `attendance`, `revisions`).
+ * Export JSON / Import JSON format (`config`, `payslips`, `attendance`, `revisions`, `monthlyAdjustments`).
  */
 object PayTrackJsonBackup {
 
@@ -21,7 +22,8 @@ object PayTrackJsonBackup {
         config: PayrollConfigEntity,
         payslips: List<PayslipEntity>,
         attendanceDays: List<AttendanceDayEntity>,
-        revisions: List<SalaryRevisionEntity>
+        revisions: List<SalaryRevisionEntity>,
+        monthlyAdjustments: List<MonthlyAdjustmentEntity> = emptyList()
     ): String {
         val root = JSONObject()
         root.put("version", 1)
@@ -77,6 +79,8 @@ object PayTrackJsonBackup {
                     put("medicalAllowance", slip.medicalAllowance)
                     put("otherAllowance", slip.otherAllowance)
                     put("attendanceBonus", slip.attendanceBonus)
+                    put("oneTimeBonus", slip.oneTimeBonus)
+                    put("oneTimeBonusLabel", slip.oneTimeBonusLabel)
                     put("otRate", slip.otRate)
                     put("otAmount", slip.printedOvertimeAmount)
                     put("transportAmount", slip.printedTransportAllowance)
@@ -85,6 +89,8 @@ object PayTrackJsonBackup {
                     put("absentDeduction", slip.printedAbsentDeduction)
                     put("taxDeduction", slip.taxDeduction)
                     put("fixedDeduction", slip.fixedDeduction)
+                    put("advanceDeduction", slip.advanceDeduction)
+                    put("advanceLabel", slip.advanceLabel)
                     put("totalDeductions", slip.totalDeductions)
                     put("netPayable", slip.printedNetPayable)
                     put("absentRule", slip.absentRule)
@@ -130,6 +136,24 @@ object PayTrackJsonBackup {
             )
         }
         root.put("revisions", revArray)
+
+        val adjObj = JSONObject()
+        monthlyAdjustments.sortedBy { it.monthOrder }.forEach { adj ->
+            if (adj.bonusAmount > 0.0 || adj.advanceAmount > 0.0) {
+                adjObj.put(
+                    adj.monthOrder.toString(),
+                    JSONObject().apply {
+                        put("monthOrder", adj.monthOrder)
+                        put("bonusAmount", adj.bonusAmount)
+                        put("bonusLabel", adj.bonusLabel)
+                        put("advanceAmount", adj.advanceAmount)
+                        put("advanceLabel", adj.advanceLabel)
+                        put("updatedAt", adj.updatedAtMillis)
+                    }
+                )
+            }
+        }
+        root.put("monthlyAdjustments", adjObj)
 
         return root.toString(2)
     }
@@ -218,6 +242,8 @@ object PayTrackJsonBackup {
                         foodDailyRate = activeCfg.foodRate,
                         otherAllowance = s.optDouble("otherAllowance", activeCfg.otherFixedAllowance).coerceAtLeast(0.0),
                         attendanceBonus = s.optDouble("attendanceBonus", 0.0).coerceAtLeast(0.0),
+                        oneTimeBonus = s.optDouble("oneTimeBonus", 0.0).coerceAtLeast(0.0),
+                        oneTimeBonusLabel = s.optString("oneTimeBonusLabel", "").take(80),
                         printedOvertimeAmount = s.optDouble("otAmount", 0.0).coerceAtLeast(0.0),
                         printedTransportAllowance = s.optDouble("transportAmount", 0.0).coerceAtLeast(0.0),
                         printedFoodAllowance = s.optDouble("foodAmount", 0.0).coerceAtLeast(0.0),
@@ -225,6 +251,8 @@ object PayTrackJsonBackup {
                         printedAbsentDeduction = s.optDouble("absentDeduction", 0.0).coerceAtLeast(0.0),
                         taxDeduction = s.optDouble("taxDeduction", 0.0).coerceAtLeast(0.0),
                         fixedDeduction = s.optDouble("fixedDeduction", 0.0).coerceAtLeast(0.0),
+                        advanceDeduction = s.optDouble("advanceDeduction", 0.0).coerceAtLeast(0.0),
+                        advanceLabel = s.optString("advanceLabel", "").take(80),
                         printedNetPayable = s.optDouble("netPayable", 0.0).coerceAtLeast(0.0),
                         absentRule = s.optString("absentRule", activeCfg.absentRule),
                         verified = true,
@@ -281,11 +309,37 @@ object PayTrackJsonBackup {
             }
         }
 
+        val parsedAdjustments = mutableListOf<MonthlyAdjustmentEntity>()
+        val adjObj = root.optJSONObject("monthlyAdjustments")
+        if (adjObj != null) {
+            val keys = adjObj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val a = adjObj.optJSONObject(key) ?: continue
+                val order = a.optInt("monthOrder", key.toIntOrNull() ?: 0)
+                if (order !in 200001..210012) continue
+                val bonusAmt = a.optDouble("bonusAmount", 0.0).coerceAtLeast(0.0)
+                val advAmt = a.optDouble("advanceAmount", 0.0).coerceAtLeast(0.0)
+                if (bonusAmt <= 0.0 && advAmt <= 0.0) continue
+                parsedAdjustments.add(
+                    MonthlyAdjustmentEntity(
+                        monthOrder = order,
+                        bonusAmount = PayrollCalculator.round2(bonusAmt),
+                        bonusLabel = a.optString("bonusLabel", "").take(80),
+                        advanceAmount = PayrollCalculator.round2(advAmt),
+                        advanceLabel = a.optString("advanceLabel", "").take(80),
+                        updatedAtMillis = a.optLong("updatedAt", System.currentTimeMillis())
+                    )
+                )
+            }
+        }
+
         return ImportedBackupBundle(
             config = parsedConfig,
             payslips = parsedPayslips,
             attendanceDays = parsedAttendance,
-            revisions = parsedRevisions
+            revisions = parsedRevisions,
+            monthlyAdjustments = parsedAdjustments
         )
     }
 }

@@ -44,6 +44,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.example.paytrack.data.AppLanguage
+import com.example.paytrack.data.PayTrackI18n
 import com.example.paytrack.data.PayrollCalculator
 import com.example.paytrack.data.PayslipEntity
 import com.example.paytrack.ui.theme.JetBrainsMono
@@ -58,6 +60,8 @@ private enum class ChartRange(val label: String, val maxMonths: Int?) {
 fun SalaryTrendLineChartCard(
     payslips: List<PayslipEntity>,
     currencySymbol: String,
+    lang: AppLanguage = AppLanguage.EN,
+    privacyHidden: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     var selectedRange by remember { mutableStateOf(ChartRange.ALL) }
@@ -95,12 +99,12 @@ fun SalaryTrendLineChartCard(
                     modifier = Modifier.size(36.dp)
                 )
                 Text(
-                    text = "Monthly Pay Trend",
+                    text = PayTrackI18n.tr(lang, "trend.emptyTitle"),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Log a payslip or save a month from Calendar to see your monthly pay chart.",
+                    text = PayTrackI18n.tr(lang, "trend.emptyDesc"),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
@@ -125,12 +129,12 @@ fun SalaryTrendLineChartCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Monthly Pay",
+                        text = PayTrackI18n.tr(lang, "trend.title"),
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "${chartSlips.size} month${if (chartSlips.size == 1) "" else "s"} • Tap any point",
+                        text = "${chartSlips.size} · ${PayTrackI18n.tr(lang, "trend.tapHint")}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -171,12 +175,16 @@ fun SalaryTrendLineChartCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = activeSlip.monthTitleEn,
+                        text = PayTrackI18n.localizeMonthTitleFromOrder(
+                            activeSlip.monthOrder,
+                            activeSlip.monthTitleEn,
+                            lang
+                        ),
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold
                     )
                     val meta = buildString {
-                        append("${trimChartZero(activeSlip.workingDays)}d work")
+                        append("${trimChartZero(activeSlip.workingDays)}d")
                         if (activeSlip.otHours > 0) {
                             append(" • ${trimChartZero(activeSlip.otHours)}h OT")
                         }
@@ -188,7 +196,11 @@ fun SalaryTrendLineChartCard(
                     )
                 }
                 Text(
-                    text = PayrollCalculator.formatCurrency(activeSlip.printedNetPayable, currencySymbol),
+                    text = PayTrackI18n.formatDisplayCurrency(
+                        activeSlip.printedNetPayable,
+                        currencySymbol,
+                        privacyHidden
+                    ),
                     fontFamily = JetBrainsMono,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
@@ -342,12 +354,11 @@ fun SalaryTrendLineChartCard(
                         horizontalArrangement = if (chartSlips.size == 1) Arrangement.Center else Arrangement.SpaceBetween
                     ) {
                         chartSlips.forEachIndexed { idx, slip ->
-                            val parts = slip.monthTitleEn.split(" ")
-                            val label = if (parts.size >= 2) {
-                                "${parts[0].take(3)}'${parts[1].takeLast(2)}"
-                            } else {
-                                slip.monthTitleEn.take(5)
-                            }
+                            val label = PayTrackI18n.localizeMonthShortLabel(
+                                slip.monthOrder,
+                                slip.monthTitleEn,
+                                lang
+                            )
                             Text(
                                 text = label,
                                 fontFamily = JetBrainsMono,

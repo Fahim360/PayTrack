@@ -61,8 +61,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.paytrack.BuildConfig
+import com.example.paytrack.data.AppLanguage
 import com.example.paytrack.data.BiometricAvailability
 import com.example.paytrack.data.PayCycleDateHelper
+import com.example.paytrack.data.PayTrackI18n
 import com.example.paytrack.data.PayrollCalculator
 import com.example.paytrack.data.PayrollConfigEntity
 import com.example.paytrack.data.SalaryRevisionEntity
@@ -98,8 +100,10 @@ fun ConfigTab(
     onDeleteSalaryRevision: (Int) -> Unit,
     onApplyPreset: (PayrollConfigEntity) -> Unit,
     onClearAllRecords: () -> Unit,
+    lang: AppLanguage = AppLanguage.EN,
     modifier: Modifier = Modifier
 ) {
+    fun t(key: String) = PayTrackI18n.tr(lang, key)
     var companyName by remember { mutableStateOf(config.companyName) }
     var employeeName by remember { mutableStateOf(config.employeeName) }
     var employeeId by remember { mutableStateOf(config.employeeId) }
@@ -175,22 +179,22 @@ fun ConfigTab(
     ) {
         // Card 1: My Salary & Scheduled Raises
         ConfigSectionCard(
-            title = "My Salary",
-            subtitle = "Past saved payslips never change when you update your salary.",
+            title = t("cfg.mySalary"),
+            subtitle = t("cfg.mySalaryDesc"),
             icon = Icons.Default.AccountBalanceWallet
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = companyName,
                     onValueChange = { companyName = it },
-                    label = { Text("Company") },
+                    label = { Text(t("cfg.company")) },
                     singleLine = true,
                     modifier = Modifier.weight(1f).testTag("config_company_input")
                 )
                 OutlinedTextField(
                     value = employeeName,
                     onValueChange = { employeeName = it },
-                    label = { Text("Your Name") },
+                    label = { Text(t("cfg.yourName")) },
                     singleLine = true,
                     modifier = Modifier.weight(1f).testTag("config_employee_name_input")
                 )
@@ -217,13 +221,13 @@ fun ConfigTab(
                 DecimalInput(
                     value = basicText,
                     onValueChange = { basicText = it },
-                    label = "Basic ($currencySymbol)",
+                    label = "${t("cfg.basic")} ($currencySymbol)",
                     modifier = Modifier.weight(1f).testTag("config_basic_input")
                 )
                 DecimalInput(
                     value = houseRentText,
                     onValueChange = { houseRentText = it },
-                    label = "House Rent ($currencySymbol)",
+                    label = "${t("cfg.houseRent")} ($currencySymbol)",
                     modifier = Modifier.weight(1f).testTag("config_house_rent_input")
                 )
             }
@@ -231,13 +235,13 @@ fun ConfigTab(
                 DecimalInput(
                     value = medicalText,
                     onValueChange = { medicalText = it },
-                    label = "Medical ($currencySymbol)",
+                    label = "${t("cfg.medical")} ($currencySymbol)",
                     modifier = Modifier.weight(1f).testTag("config_medical_input")
                 )
                 DecimalInput(
                     value = otherAllowanceText,
                     onValueChange = { otherAllowanceText = it },
-                    label = "Other ($currencySymbol)",
+                    label = "${t("cfg.other")} ($currencySymbol)",
                     modifier = Modifier.weight(1f).testTag("config_other_fixed_input")
                 )
             }
@@ -253,7 +257,7 @@ fun ConfigTab(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Monthly Salary",
+                        text = t("cfg.monthlySalary"),
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onPrimaryContainer
                     )
@@ -278,11 +282,11 @@ fun ConfigTab(
             ) {
                 Icon(
                     imageVector = Icons.Default.TrendingUp,
-                    contentDescription = "Schedule Salary Change",
+                    contentDescription = t("cfg.scheduleRaise"),
                     modifier = Modifier.size(18.dp)
                 )
                 Text(
-                    text = "Schedule Salary Change / Raise",
+                    text = t("cfg.scheduleRaise"),
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(start = 8.dp)
                 )
@@ -291,7 +295,7 @@ fun ConfigTab(
             if (salaryRevisions.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = "Scheduled Salary Changes",
+                        text = t("cfg.scheduledRaises"),
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -340,8 +344,8 @@ fun ConfigTab(
 
         // Card 2: Pay Cycle & Overtime
         ConfigSectionCard(
-            title = "Pay Cycle & Overtime",
-            subtitle = "Your monthly cut-off date, weekly off, and OT rate.",
+            title = t("cfg.cycleAndOt"),
+            subtitle = t("cfg.cycleAndOtDesc"),
             icon = Icons.Default.CalendarMonth
         ) {
             Row(
@@ -375,11 +379,11 @@ fun ConfigTab(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                listOf("FRIDAY" to "Friday Off", "SATURDAY" to "Sat Off", "SUNDAY" to "Sun Off").forEach { (key, label) ->
+                listOf("FRIDAY", "SATURDAY", "SUNDAY").forEach { key ->
                     FilterChip(
                         selected = weeklyOffDay == key,
                         onClick = { weeklyOffDay = key },
-                        label = { Text(label) },
+                        label = { Text(PayTrackI18n.weeklyOffLabel(key, lang)) },
                         modifier = Modifier.weight(1f).testTag("weekly_off_$key")
                     )
                 }
@@ -394,13 +398,13 @@ fun ConfigTab(
                 FilterChip(
                     selected = useAutoOt,
                     onClick = { useAutoOt = true },
-                    label = { Text("Auto OT (÷$otDivisorText)") },
+                    label = { Text("${t("cfg.autoOt")} (÷$otDivisorText)") },
                     modifier = Modifier.weight(1f).testTag("ot_mode_auto")
                 )
                 FilterChip(
                     selected = !useAutoOt,
                     onClick = { useAutoOt = false },
-                    label = { Text("Custom OT Rate") },
+                    label = { Text(t("cfg.customOt")) },
                     modifier = Modifier.weight(1f).testTag("ot_mode_custom")
                 )
             }
@@ -414,7 +418,7 @@ fun ConfigTab(
                     DecimalInput(
                         value = otDivisorText,
                         onValueChange = { otDivisorText = it },
-                        label = "OT Divisor",
+                        label = t("cfg.otDivisor"),
                         modifier = Modifier.weight(1f).testTag("config_ot_divisor_input")
                     )
                     FilterChip(
@@ -432,13 +436,13 @@ fun ConfigTab(
                 DecimalInput(
                     value = customOtRateText,
                     onValueChange = { customOtRateText = it },
-                    label = "Hourly OT Rate ($currencySymbol/hr)",
+                    label = "${t("cfg.customOt")} ($currencySymbol/hr)",
                     modifier = Modifier.fillMaxWidth().testTag("config_ot_custom_input")
                 )
             }
 
             Text(
-                text = "Current OT Rate: ${PayrollCalculator.formatCurrency(liveEffectiveOt, currencySymbol)}/hr",
+                text = "${t("cfg.currentOtRate")}: ${PayrollCalculator.formatCurrency(liveEffectiveOt, currencySymbol)}/hr",
                 fontFamily = JetBrainsMono,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -494,7 +498,7 @@ fun ConfigTab(
                         }
                         Column {
                             Text(
-                                text = "App Lock (Fingerprint / Face)",
+                                text = t("cfg.appLock"),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
@@ -568,12 +572,12 @@ fun ConfigTab(
                         }
                         Column {
                             Text(
-                                text = "More Settings",
+                                text = t("cfg.moreSettings"),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Templates, holidays & optional deductions",
+                                text = t("cfg.moreSettingsDesc"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -594,7 +598,7 @@ fun ConfigTab(
 
                         // Quick Templates
                         Text(
-                            text = "Quick Templates",
+                            text = t("cfg.quickTemplates"),
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -677,7 +681,7 @@ fun ConfigTab(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "BD Govt Holidays",
+                                    text = t("cfg.bdHolidays"),
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -707,7 +711,7 @@ fun ConfigTab(
 
                         // Quiet Optional Deductions (no scary red boxes)
                         Text(
-                            text = "Optional Deductions",
+                            text = t("cfg.optionalDeductions"),
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -761,8 +765,8 @@ fun ConfigTab(
                                 .height(46.dp)
                                 .testTag("config_clear_records_button")
                         ) {
-                            Icon(Icons.Default.DeleteSweep, contentDescription = "Clear Local Data", modifier = Modifier.size(18.dp))
-                            Text("Clear Local Payslips & Calendar", modifier = Modifier.padding(start = 8.dp))
+                            Icon(Icons.Default.DeleteSweep, contentDescription = t("cfg.clearLocal"), modifier = Modifier.size(18.dp))
+                            Text(t("cfg.clearLocal"), modifier = Modifier.padding(start = 8.dp))
                         }
                     }
                 }
@@ -807,9 +811,9 @@ fun ConfigTab(
                 .height(52.dp)
                 .testTag("config_save_button")
         ) {
-            Icon(Icons.Default.Check, contentDescription = "Save Settings")
+            Icon(Icons.Default.Check, contentDescription = t("cfg.saveSettings"))
             Text(
-                text = "Save Settings",
+                text = t("cfg.saveSettings"),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(start = 8.dp)

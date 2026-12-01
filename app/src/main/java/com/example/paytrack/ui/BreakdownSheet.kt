@@ -1,5 +1,6 @@
 package com.example.paytrack.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -14,12 +15,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -27,10 +33,13 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -40,13 +49,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.paytrack.data.AppLanguage
 import com.example.paytrack.data.CyclePayrollBreakdown
+import com.example.paytrack.data.MonthlyAdjustmentEntity
 import com.example.paytrack.data.PayCycleInfo
+import com.example.paytrack.data.PayTrackI18n
 import com.example.paytrack.data.PayrollCalculator
 import com.example.paytrack.data.PayrollConfigEntity
 import com.example.paytrack.data.PayslipEntity
@@ -63,9 +78,9 @@ data class LiveCycleAttendanceStats(
 
 /**
  * 3-tab Breakdown bottom sheet mirroring PayTrack-Web's BreakdownDrawer.tsx:
- * Tab 0 = Breakdown (itemized Earnings, Deductions, Net Payable & 4-stat strip)
+ * Tab 0 = Breakdown (Earnings, One-Time Bonus, Deductions, Advance, Print/PDF, inline Bonus/Advance editor)
  * Tab 1 = Net Trend (Emerald line chart + Average & Highest Net Pay cards)
- * Tab 2 = Payslips (saved monthly slips with tap-to-inspect, delete & + Log Payslip)
+ * Tab 2 = Payslips (saved monthly slips with inspect, Open in Calendar, Print/PDF, delete & + Log Payslip)
  */
 @Composable
 fun DetailedBreakdownSheetContent(
@@ -74,18 +89,141 @@ fun DetailedBreakdownSheetContent(
     currentBreakdown: CyclePayrollBreakdown,
     currentStats: LiveCycleAttendanceStats,
     currentConfig: PayrollConfigEntity,
+    currentAdjustment: MonthlyAdjustmentEntity?,
     payslips: List<PayslipEntity>,
+    lang: AppLanguage,
+    privacyHidden: Boolean,
+    onSaveMonthlyAdjustment: (
+        monthOrder: Int,
+        bonusAmount: Double,
+        bonusLabel: String,
+        advanceAmount: Double,
+        advanceLabel: String
+    ) -> Unit,
+    onClearMonthlyAdjustment: (monthOrder: Int) -> Unit,
+    onOpenMonthInCalendar: (year: Int, month1Based: Int) -> Unit,
     onOpenLogPayslip: () -> Unit,
     onDeletePayslip: (Int) -> Unit
 ) {
+    val context = LocalContext.current
     var activeTab by rememberSaveable(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 2)) }
     var inspectedSlipId by rememberSaveable { mutableIntStateOf(-1) }
     var slipToDelete by remember { mutableStateOf<PayslipEntity?>(null) }
+    var showInlineAdjEditor by remember { mutableStateOf(false) }
+
+    var bonusAmtText by remember(currentAdjustment) {
+        mutableStateOf(
+            if ((currentAdjustment?.bonusAmount ?: 0.0) > 0.0) trimSheetZero(currentAdjustment!!.bonusAmount) else ""
+        )
+    }
+    var bonusLabelText by remember(currentAdjustment) {
+        mutableStateOf(currentAdjustment?.bonusLabel.orEmpty())
+    }
+    var advAmtText by remember(currentAdjustment) {
+        mutableStateOf(
+            if ((currentAdjustment?.advanceAmount ?: 0.0) > 0.0) trimSheetZero(currentAdjustment!!.advanceAmount) else ""
+        )
+    }
+    var advLabelText by remember(currentAdjustment) {
+        mutableStateOf(currentAdjustment?.advanceLabel.orEmpty())
+    }
+
+    LaunchedEffect(currentAdjustment) {
+        bonusAmtText = if ((currentAdjustment?.bonusAmount ?: 0.0) > 0.0) trimSheetZero(currentAdjustment!!.bonusAmount) else ""
+        bonusLabelText = currentAdjustment?.bonusLabel.orEmpty()
+        advAmtText = if ((currentAdjustment?.advanceAmount ?: 0.0) > 0.0) trimSheetZero(currentAdjustment!!.advanceAmount) else ""
+        advLabelText = currentAdjustment?.advanceLabel.orEmpty()
+    }
 
     val inspectedSlip = remember(payslips, inspectedSlipId) {
         if (inspectedSlipId < 0) null else payslips.firstOrNull { it.id == inspectedSlipId }
     }
     val symbol = currentConfig.currencySymbol
+    fun t(key: String) = PayTrackI18n.tr(lang, key)
+
+    fun printSlipData(slip: PayslipEntity) {
+        val localizedTitle = PayTrackI18n.localizeMonthTitleFromOrder(slip.monthOrder, slip.monthTitleEn, lang)
+        PayslipPrinter.printPayslip(
+            context = context,
+            data = PrintablePayslipData(
+                title = localizedTitle,
+                periodLabel = "${slip.periodStart} – ${slip.periodEnd}",
+                slipNumber = slip.slipNumber,
+                companyName = currentConfig.companyName,
+                employeeName = currentConfig.employeeName,
+                employeeId = currentConfig.employeeId,
+                designation = currentConfig.designation,
+                currencySymbol = symbol,
+                workingDays = slip.workingDays,
+                otHours = slip.otHours,
+                weeklyOffDays = slip.fridayDays,
+                holidayDays = slip.holidayDays,
+                absentDays = slip.basicAbsentDays,
+                basicSalary = slip.basicSalary,
+                houseRent = slip.houseRent,
+                medicalAllowance = slip.medicalAllowance,
+                otherFixedAllowance = slip.otherAllowance,
+                attendanceBonus = slip.attendanceBonus,
+                oneTimeBonus = slip.oneTimeBonus,
+                oneTimeBonusLabel = slip.oneTimeBonusLabel,
+                otRate = slip.otRate,
+                otAmount = slip.printedOvertimeAmount,
+                transportAmount = slip.printedTransportAllowance,
+                foodAmount = slip.printedFoodAllowance,
+                grossEarnings = slip.printedGrossEarnings,
+                absentDeduction = slip.printedAbsentDeduction,
+                taxDeduction = slip.taxDeduction,
+                fixedDeduction = slip.fixedDeduction,
+                advanceDeduction = slip.advanceDeduction,
+                advanceLabel = slip.advanceLabel,
+                totalDeductions = slip.totalDeductions,
+                netPayable = slip.printedNetPayable
+            ),
+            lang = lang
+        )
+    }
+
+    fun printLiveCycle() {
+        val localizedTitle = PayTrackI18n.localizeMonthTitle(currentCycle.year, currentCycle.month1Based, lang)
+        PayslipPrinter.printPayslip(
+            context = context,
+            data = PrintablePayslipData(
+                title = localizedTitle,
+                periodLabel = "${currentCycle.periodStart} – ${currentCycle.periodEnd}",
+                slipNumber = "PAY/${currentCycle.monthOrder}",
+                companyName = currentConfig.companyName,
+                employeeName = currentConfig.employeeName,
+                employeeId = currentConfig.employeeId,
+                designation = currentConfig.designation,
+                currencySymbol = symbol,
+                workingDays = currentStats.workingDays,
+                otHours = currentStats.otHours,
+                weeklyOffDays = currentStats.weeklyOffDays,
+                holidayDays = currentStats.holidayDays,
+                absentDays = currentStats.absentDays,
+                basicSalary = currentBreakdown.basicSalary,
+                houseRent = currentBreakdown.houseRent,
+                medicalAllowance = currentBreakdown.medicalAllowance,
+                otherFixedAllowance = currentBreakdown.otherFixedAllowance,
+                attendanceBonus = currentBreakdown.attendanceBonusEarned,
+                oneTimeBonus = currentBreakdown.oneTimeBonus,
+                oneTimeBonusLabel = currentBreakdown.oneTimeBonusLabel,
+                otRate = currentBreakdown.otRate,
+                otAmount = currentBreakdown.otAmount,
+                transportAmount = currentBreakdown.transportAmount,
+                foodAmount = currentBreakdown.foodAmount,
+                grossEarnings = currentBreakdown.grossEarnings,
+                absentDeduction = currentBreakdown.absentDeduction,
+                taxDeduction = currentBreakdown.taxDeduction,
+                fixedDeduction = currentBreakdown.fixedDeduction,
+                advanceDeduction = currentBreakdown.advanceDeduction,
+                advanceLabel = currentBreakdown.advanceLabel,
+                totalDeductions = currentBreakdown.totalDeductions,
+                netPayable = currentBreakdown.netPayable
+            ),
+            lang = lang
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -103,14 +241,14 @@ fun DetailedBreakdownSheetContent(
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             val tabs = listOf(
-                0 to "Breakdown",
-                1 to "Net Trend",
-                2 to "Payslips (${payslips.size})"
+                0 to t("sheet.breakdown"),
+                1 to t("sheet.netTrend"),
+                2 to "${t("sheet.payslips")} (${payslips.size})"
             )
             tabs.forEach { (idx, label) ->
                 val selected = activeTab == idx
                 Surface(
-                    color = if (selected) MaterialTheme.colorScheme.surface else androidx.compose.ui.graphics.Color.Transparent,
+                    color = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
                     shape = RoundedCornerShape(10.dp),
                     shadowElevation = if (selected) 1.dp else 0.dp,
                     modifier = Modifier
@@ -148,27 +286,73 @@ fun DetailedBreakdownSheetContent(
                 0 -> {
                     if (inspectedSlip != null) {
                         item {
-                            TextButton(
-                                onClick = {
-                                    inspectedSlipId = -1
-                                    activeTab = 2
-                                },
-                                modifier = Modifier.testTag("back_to_payslips_button")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                    contentDescription = "Back to Payslips",
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = "Back to Payslips",
-                                    modifier = Modifier.padding(start = 6.dp)
-                                )
+                                TextButton(
+                                    onClick = {
+                                        inspectedSlipId = -1
+                                        activeTab = 2
+                                    },
+                                    modifier = Modifier.testTag("back_to_payslips_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                        contentDescription = t("sheet.backToPayslips"),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = t("sheet.backToPayslips"),
+                                        modifier = Modifier.padding(start = 6.dp)
+                                    )
+                                }
+
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            val y = inspectedSlip.monthOrder / 100
+                                            val m = inspectedSlip.monthOrder % 100
+                                            if (y in 2000..2100 && m in 1..12) {
+                                                onOpenMonthInCalendar(y, m)
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.testTag("open_slip_in_calendar_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.CalendarMonth,
+                                            contentDescription = t("sheet.openInCalendar"),
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = t("sheet.openInCalendar"),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            modifier = Modifier.padding(start = 4.dp)
+                                        )
+                                    }
+                                    FilledTonalButton(
+                                        onClick = { printSlipData(inspectedSlip) },
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.testTag("print_saved_slip_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Print,
+                                            contentDescription = t("sheet.printPdf"),
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                         item {
                             ItemizedBreakdownView(
-                                title = inspectedSlip.monthTitleEn,
+                                title = PayTrackI18n.localizeMonthTitleFromOrder(
+                                    inspectedSlip.monthOrder,
+                                    inspectedSlip.monthTitleEn,
+                                    lang
+                                ),
                                 periodLabel = "${inspectedSlip.periodStart} – ${inspectedSlip.periodEnd}",
                                 workingDays = inspectedSlip.workingDays,
                                 otHours = inspectedSlip.otHours,
@@ -179,6 +363,8 @@ fun DetailedBreakdownSheetContent(
                                 medicalAllowance = inspectedSlip.medicalAllowance,
                                 otherFixedAllowance = inspectedSlip.otherAllowance,
                                 attendanceBonus = inspectedSlip.attendanceBonus,
+                                oneTimeBonus = inspectedSlip.oneTimeBonus,
+                                oneTimeBonusLabel = inspectedSlip.oneTimeBonusLabel,
                                 otRate = inspectedSlip.otRate,
                                 otAmount = inspectedSlip.printedOvertimeAmount,
                                 transportAmount = inspectedSlip.printedTransportAllowance,
@@ -200,15 +386,158 @@ fun DetailedBreakdownSheetContent(
                                 ),
                                 taxDeduction = inspectedSlip.taxDeduction,
                                 fixedDeduction = inspectedSlip.fixedDeduction,
+                                advanceDeduction = inspectedSlip.advanceDeduction,
+                                advanceLabel = inspectedSlip.advanceLabel,
                                 totalDeductions = inspectedSlip.totalDeductions,
                                 netPayable = inspectedSlip.printedNetPayable,
-                                currencySymbol = symbol
+                                currencySymbol = symbol,
+                                lang = lang,
+                                privacyHidden = privacyHidden
                             )
                         }
                     } else {
                         item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { showInlineAdjEditor = !showInlineAdjEditor },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("sheet_bonus_advance_toggle")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.CardGiftcard,
+                                        contentDescription = t("sheet.bonusAdvance"),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = t("sheet.bonusAdvance"),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(start = 6.dp)
+                                    )
+                                }
+                                FilledTonalButton(
+                                    onClick = { printLiveCycle() },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("sheet_print_pdf_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Print,
+                                        contentDescription = t("sheet.printPdf"),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = t("sheet.printPdf"),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(start = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        item {
+                            AnimatedVisibility(visible = showInlineAdjEditor) {
+                                Card(
+                                    shape = RoundedCornerShape(16.dp),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = t("adj.title"),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            OutlinedTextField(
+                                                value = bonusAmtText,
+                                                onValueChange = { bonusAmtText = it },
+                                                label = { Text("${t("adj.bonusAmount")} ($symbol)") },
+                                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                                singleLine = true,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            OutlinedTextField(
+                                                value = bonusLabelText,
+                                                onValueChange = { bonusLabelText = it },
+                                                label = { Text(t("adj.bonusLabel")) },
+                                                singleLine = true,
+                                                modifier = Modifier.weight(1.2f)
+                                            )
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            OutlinedTextField(
+                                                value = advAmtText,
+                                                onValueChange = { advAmtText = it },
+                                                label = { Text("${t("adj.advanceAmount")} ($symbol)") },
+                                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                                singleLine = true,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            OutlinedTextField(
+                                                value = advLabelText,
+                                                onValueChange = { advLabelText = it },
+                                                label = { Text(t("adj.advanceLabel")) },
+                                                singleLine = true,
+                                                modifier = Modifier.weight(1.2f)
+                                            )
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.End,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            if (currentAdjustment != null) {
+                                                TextButton(
+                                                    onClick = {
+                                                        onClearMonthlyAdjustment(currentCycle.monthOrder)
+                                                        showInlineAdjEditor = false
+                                                    }
+                                                ) {
+                                                    Text(t("adj.clear"), color = MaterialTheme.colorScheme.error)
+                                                }
+                                            }
+                                            Button(
+                                                onClick = {
+                                                    onSaveMonthlyAdjustment(
+                                                        currentCycle.monthOrder,
+                                                        bonusAmtText.toDoubleOrNull() ?: 0.0,
+                                                        bonusLabelText,
+                                                        advAmtText.toDoubleOrNull() ?: 0.0,
+                                                        advLabelText
+                                                    )
+                                                    showInlineAdjEditor = false
+                                                },
+                                                shape = RoundedCornerShape(10.dp)
+                                            ) {
+                                                Text(t("adj.save"))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        item {
                             ItemizedBreakdownView(
-                                title = currentCycle.monthTitle,
+                                title = PayTrackI18n.localizeMonthTitle(
+                                    currentCycle.year,
+                                    currentCycle.month1Based,
+                                    lang
+                                ),
                                 periodLabel = "${currentCycle.periodStart} – ${currentCycle.periodEnd}",
                                 workingDays = currentStats.workingDays,
                                 otHours = currentStats.otHours,
@@ -219,6 +548,8 @@ fun DetailedBreakdownSheetContent(
                                 medicalAllowance = currentBreakdown.medicalAllowance,
                                 otherFixedAllowance = currentBreakdown.otherFixedAllowance,
                                 attendanceBonus = currentBreakdown.attendanceBonusEarned,
+                                oneTimeBonus = currentBreakdown.oneTimeBonus,
+                                oneTimeBonusLabel = currentBreakdown.oneTimeBonusLabel,
                                 otRate = currentBreakdown.otRate,
                                 otAmount = currentBreakdown.otAmount,
                                 transportAmount = currentBreakdown.transportAmount,
@@ -228,9 +559,13 @@ fun DetailedBreakdownSheetContent(
                                 absentFormulaLabel = currentBreakdown.absentFormulaLabel,
                                 taxDeduction = currentBreakdown.taxDeduction,
                                 fixedDeduction = currentBreakdown.fixedDeduction,
+                                advanceDeduction = currentBreakdown.advanceDeduction,
+                                advanceLabel = currentBreakdown.advanceLabel,
                                 totalDeductions = currentBreakdown.totalDeductions,
                                 netPayable = currentBreakdown.netPayable,
-                                currencySymbol = symbol
+                                currencySymbol = symbol,
+                                lang = lang,
+                                privacyHidden = privacyHidden
                             )
                         }
                     }
@@ -240,7 +575,9 @@ fun DetailedBreakdownSheetContent(
                     item {
                         SalaryTrendLineChartCard(
                             payslips = payslips,
-                            currencySymbol = symbol
+                            currencySymbol = symbol,
+                            lang = lang,
+                            privacyHidden = privacyHidden
                         )
                     }
                     if (payslips.isNotEmpty()) {
@@ -256,13 +593,13 @@ fun DetailedBreakdownSheetContent(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 TrendSummaryCard(
-                                    label = "Average Net Pay",
-                                    amount = PayrollCalculator.formatCurrency(avgNet, symbol),
+                                    label = t("sheet.avgNetPay"),
+                                    amount = PayTrackI18n.formatDisplayCurrency(avgNet, symbol, privacyHidden),
                                     modifier = Modifier.weight(1f)
                                 )
                                 TrendSummaryCard(
-                                    label = "Highest Net Pay",
-                                    amount = PayrollCalculator.formatCurrency(maxNet, symbol),
+                                    label = t("sheet.highestNetPay"),
+                                    amount = PayTrackI18n.formatDisplayCurrency(maxNet, symbol, privacyHidden),
                                     accent = true,
                                     modifier = Modifier.weight(1f)
                                 )
@@ -278,14 +615,14 @@ fun DetailedBreakdownSheetContent(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Saved Payslips",
+                                    text = t("sheet.savedPayslips"),
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = "Tap any month to inspect full breakdown",
+                                    text = t("sheet.tapToInspect"),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -297,11 +634,11 @@ fun DetailedBreakdownSheetContent(
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Add,
-                                    contentDescription = "Log Payslip",
+                                    contentDescription = t("sheet.logPayslip"),
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Text(
-                                    text = "Log Payslip",
+                                    text = t("sheet.logPayslip"),
                                     modifier = Modifier.padding(start = 4.dp)
                                 )
                             }
@@ -325,17 +662,17 @@ fun DetailedBreakdownSheetContent(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.ReceiptLong,
-                                        contentDescription = "No saved payslips",
+                                        contentDescription = t("sheet.noPayslipsTitle"),
                                         tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
                                         modifier = Modifier.size(34.dp)
                                     )
                                     Text(
-                                        text = "No saved payslips yet",
+                                        text = t("sheet.noPayslipsTitle"),
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
-                                        text = "Save a month from Calendar or tap Log Payslip above to start building your monthly history.",
+                                        text = t("sheet.noPayslipsDesc"),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         textAlign = TextAlign.Center
@@ -348,10 +685,13 @@ fun DetailedBreakdownSheetContent(
                             SavedPayslipRowCard(
                                 slip = slip,
                                 currencySymbol = symbol,
+                                lang = lang,
+                                privacyHidden = privacyHidden,
                                 onInspect = {
                                     inspectedSlipId = slip.id
                                     activeTab = 0
                                 },
+                                onPrint = { printSlipData(slip) },
                                 onRequestDelete = { slipToDelete = slip }
                             )
                         }
@@ -366,8 +706,14 @@ fun DetailedBreakdownSheetContent(
     slipToDelete?.let { target ->
         AlertDialog(
             onDismissRequest = { slipToDelete = null },
-            title = { Text("Remove ${target.monthTitleEn}?") },
-            text = { Text("Delete this payslip from your device and cloud sync?") },
+            title = {
+                Text(
+                    "${t("sheet.deleteTitle")} (${
+                        PayTrackI18n.localizeMonthTitleFromOrder(target.monthOrder, target.monthTitleEn, lang)
+                    })"
+                )
+            },
+            text = { Text(t("sheet.deleteMessage")) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -376,12 +722,12 @@ fun DetailedBreakdownSheetContent(
                         slipToDelete = null
                     }
                 ) {
-                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                    Text(t("sheet.delete"), color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { slipToDelete = null }) {
-                    Text("Cancel")
+                    Text(t("sheet.cancel"))
                 }
             }
         )
@@ -401,6 +747,8 @@ private fun ItemizedBreakdownView(
     medicalAllowance: Double,
     otherFixedAllowance: Double,
     attendanceBonus: Double,
+    oneTimeBonus: Double,
+    oneTimeBonusLabel: String,
     otRate: Double,
     otAmount: Double,
     transportAmount: Double,
@@ -410,10 +758,18 @@ private fun ItemizedBreakdownView(
     absentFormulaLabel: String,
     taxDeduction: Double,
     fixedDeduction: Double,
+    advanceDeduction: Double,
+    advanceLabel: String,
     totalDeductions: Double,
     netPayable: Double,
-    currencySymbol: String
+    currencySymbol: String,
+    lang: AppLanguage,
+    privacyHidden: Boolean
 ) {
+    fun t(key: String) = PayTrackI18n.tr(lang, key)
+    fun fmt(v: Double) = PayTrackI18n.formatDisplayCurrency(v, currencySymbol, privacyHidden)
+    fun fmtNeg(v: Double) = PayTrackI18n.formatSignedDisplayCurrency(v, currencySymbol, privacyHidden, "-")
+
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         // Header summary card
         Card(
@@ -445,7 +801,7 @@ private fun ItemizedBreakdownView(
                         )
                     }
                     Text(
-                        text = PayrollCalculator.formatCurrency(netPayable, currencySymbol),
+                        text = fmt(netPayable),
                         fontFamily = JetBrainsMono,
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
@@ -458,10 +814,10 @@ private fun ItemizedBreakdownView(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    CompactStatTile("Working", "${trimSheetZero(workingDays)}d", Modifier.weight(1f))
-                    CompactStatTile("OT Hours", "${trimSheetZero(otHours)}h", Modifier.weight(1f))
-                    CompactStatTile("Weekly Off", "${trimSheetZero(weeklyOffDays)}d", Modifier.weight(1f))
-                    CompactStatTile("Absent", "${trimSheetZero(absentDays)}d", Modifier.weight(1f))
+                    CompactStatTile(t("sheet.working"), "${trimSheetZero(workingDays)}d", Modifier.weight(1f))
+                    CompactStatTile(t("sheet.otHours"), "${trimSheetZero(otHours)}h", Modifier.weight(1f))
+                    CompactStatTile(t("sheet.weeklyOff"), "${trimSheetZero(weeklyOffDays)}d", Modifier.weight(1f))
+                    CompactStatTile(t("sheet.absent"), "${trimSheetZero(absentDays)}d", Modifier.weight(1f))
                 }
             }
         }
@@ -478,32 +834,40 @@ private fun ItemizedBreakdownView(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
-                    text = "EARNINGS",
+                    text = t("sheet.earnings"),
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary
                 )
-                BreakdownLineRow("Basic Salary", PayrollCalculator.formatCurrency(basicSalary, currencySymbol))
-                BreakdownLineRow("House Rent", PayrollCalculator.formatCurrency(houseRent, currencySymbol))
-                BreakdownLineRow("Medical Allowance", PayrollCalculator.formatCurrency(medicalAllowance, currencySymbol))
+                BreakdownLineRow(t("sheet.basicSalary"), fmt(basicSalary))
+                BreakdownLineRow(t("sheet.houseRent"), fmt(houseRent))
+                BreakdownLineRow(t("sheet.medicalAllowance"), fmt(medicalAllowance))
                 if (otherFixedAllowance > 0.0) {
-                    BreakdownLineRow("Other Fixed", PayrollCalculator.formatCurrency(otherFixedAllowance, currencySymbol))
+                    BreakdownLineRow(t("sheet.otherFixed"), fmt(otherFixedAllowance))
                 }
                 if (attendanceBonus > 0.0) {
-                    BreakdownLineRow("Attendance Bonus", PayrollCalculator.formatCurrency(attendanceBonus, currencySymbol))
+                    BreakdownLineRow(t("sheet.attendanceBonus"), fmt(attendanceBonus))
                 }
-                val otLabel = if (otRate > 0.0) {
-                    "Overtime (${trimSheetZero(otHours)}h × ${PayrollCalculator.formatCurrency(otRate, currencySymbol)})"
+                if (oneTimeBonus > 0.0) {
+                    val bonusTitle = if (oneTimeBonusLabel.isNotBlank()) {
+                        "${t("sheet.oneTimeBonus")} ($oneTimeBonusLabel)"
+                    } else {
+                        t("sheet.oneTimeBonus")
+                    }
+                    BreakdownLineRow(bonusTitle, fmt(oneTimeBonus))
+                }
+                val otLabel = if (otRate > 0.0 && !privacyHidden) {
+                    "${t("sheet.overtime")} (${trimSheetZero(otHours)}h × ${PayrollCalculator.formatCurrency(otRate, currencySymbol)})"
                 } else {
-                    "Overtime (${trimSheetZero(otHours)}h)"
+                    "${t("sheet.overtime")} (${trimSheetZero(otHours)}h)"
                 }
-                BreakdownLineRow(otLabel, PayrollCalculator.formatCurrency(otAmount, currencySymbol))
-                BreakdownLineRow("Transport Allowance", PayrollCalculator.formatCurrency(transportAmount, currencySymbol))
-                BreakdownLineRow("Food Allowance", PayrollCalculator.formatCurrency(foodAmount, currencySymbol))
+                BreakdownLineRow(otLabel, fmt(otAmount))
+                BreakdownLineRow(t("sheet.transport"), fmt(transportAmount))
+                BreakdownLineRow(t("sheet.food"), fmt(foodAmount))
                 HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                 BreakdownLineRow(
-                    label = "Gross Earnings",
-                    value = PayrollCalculator.formatCurrency(grossEarnings, currencySymbol),
+                    label = t("sheet.grossEarnings"),
+                    value = fmt(grossEarnings),
                     bold = true
                 )
             }
@@ -522,36 +886,49 @@ private fun ItemizedBreakdownView(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = "DEDUCTIONS",
+                        text = t("sheet.deductions"),
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.error
                     )
                     if (absentDeduction > 0.0) {
+                        val absLbl = if (privacyHidden) t("sheet.absent") else "${t("sheet.absent")} ($absentFormulaLabel)"
                         BreakdownLineRow(
-                            label = "Absent ($absentFormulaLabel)",
-                            value = "-${PayrollCalculator.formatCurrency(absentDeduction, currencySymbol)}",
+                            label = absLbl,
+                            value = fmtNeg(absentDeduction),
                             muted = true
                         )
                     }
                     if (taxDeduction > 0.0) {
                         BreakdownLineRow(
-                            label = "Tax / PF",
-                            value = "-${PayrollCalculator.formatCurrency(taxDeduction, currencySymbol)}",
+                            label = t("sheet.taxPf"),
+                            value = fmtNeg(taxDeduction),
                             muted = true
                         )
                     }
                     if (fixedDeduction > 0.0) {
                         BreakdownLineRow(
-                            label = "Fixed Deduction",
-                            value = "-${PayrollCalculator.formatCurrency(fixedDeduction, currencySymbol)}",
+                            label = t("sheet.fixedDeduction"),
+                            value = fmtNeg(fixedDeduction),
+                            muted = true
+                        )
+                    }
+                    if (advanceDeduction > 0.0) {
+                        val advLbl = if (advanceLabel.isNotBlank()) {
+                            "${t("sheet.salaryAdvance")} ($advanceLabel)"
+                        } else {
+                            t("sheet.salaryAdvance")
+                        }
+                        BreakdownLineRow(
+                            label = advLbl,
+                            value = fmtNeg(advanceDeduction),
                             muted = true
                         )
                     }
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                     BreakdownLineRow(
-                        label = "Total Deductions",
-                        value = "-${PayrollCalculator.formatCurrency(totalDeductions, currencySymbol)}",
+                        label = t("sheet.totalDeductions"),
+                        value = fmtNeg(totalDeductions),
                         bold = true,
                         muted = true
                     )
@@ -573,13 +950,13 @@ private fun ItemizedBreakdownView(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Net Payable",
+                    text = t("sheet.netPayable"),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onPrimaryContainer
                 )
                 Text(
-                    text = PayrollCalculator.formatCurrency(netPayable, currencySymbol),
+                    text = fmt(netPayable),
                     fontFamily = JetBrainsMono,
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
@@ -662,7 +1039,10 @@ private fun TrendSummaryCard(
 private fun SavedPayslipRowCard(
     slip: PayslipEntity,
     currencySymbol: String,
+    lang: AppLanguage,
+    privacyHidden: Boolean,
     onInspect: () -> Unit,
+    onPrint: () -> Unit,
     onRequestDelete: () -> Unit
 ) {
     Card(
@@ -683,14 +1063,15 @@ private fun SavedPayslipRowCard(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = slip.monthTitleEn,
+                    text = PayTrackI18n.localizeMonthTitleFromOrder(slip.monthOrder, slip.monthTitleEn, lang),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
                 val summaryLine = buildString {
-                    append("${trimSheetZero(slip.workingDays)}d work")
+                    append("${trimSheetZero(slip.workingDays)}d")
                     if (slip.otHours > 0) append(" · ${trimSheetZero(slip.otHours)}h OT")
                     if (slip.basicAbsentDays > 0) append(" · ${trimSheetZero(slip.basicAbsentDays)}d abs")
+                    if (slip.oneTimeBonus > 0) append(" · +Bonus")
                 }
                 Text(
                     text = summaryLine,
@@ -703,19 +1084,30 @@ private fun SavedPayslipRowCard(
                 horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
-                    text = PayrollCalculator.formatCurrency(slip.printedNetPayable, currencySymbol),
+                    text = PayTrackI18n.formatDisplayCurrency(slip.printedNetPayable, currencySymbol, privacyHidden),
                     fontFamily = JetBrainsMono,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary
                 )
                 IconButton(
+                    onClick = onPrint,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Print,
+                        contentDescription = PayTrackI18n.tr(lang, "sheet.printPdf"),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                IconButton(
                     onClick = onRequestDelete,
                     modifier = Modifier.size(36.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.DeleteOutline,
-                        contentDescription = "Delete Payslip",
+                        contentDescription = PayTrackI18n.tr(lang, "sheet.delete"),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(18.dp)
                     )

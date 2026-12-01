@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -60,11 +61,13 @@ import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import com.example.paytrack.BuildConfig
 import com.example.paytrack.R
+import com.example.paytrack.data.AppLanguage
 import com.example.paytrack.data.AppUpdateState
 import com.example.paytrack.data.CloudAttendanceDay
 import com.example.paytrack.data.CloudPayrollConfig
 import com.example.paytrack.data.CloudPayslip
 import com.example.paytrack.data.CloudSalaryRevision
+import com.example.paytrack.data.PayTrackI18n
 import com.example.paytrack.data.PayrollConfigEntity
 import com.example.paytrack.ui.theme.JetBrainsMono
 import com.google.firebase.Firebase
@@ -76,7 +79,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private const val PAYTRACK_WEB_URL = "https://mrfay0.github.io/PayTrack-Web/"
+private const val PAYTRACK_WEB_URL = PayTrackI18n.PAYTRACK_WEB_URL
 
 @Composable
 fun BackupRestoreTab(
@@ -102,14 +105,24 @@ fun BackupRestoreTab(
     onBackupNow: () -> Unit,
     onRestoreNow: () -> Unit,
     onSignedOut: () -> Unit,
+    lang: AppLanguage = AppLanguage.EN,
     modifier: Modifier = Modifier
 ) {
+    fun t(key: String) = PayTrackI18n.tr(lang, key)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
     val currentUser = if (isSignedIn) Firebase.auth.currentUser else null
     var authError by remember { mutableStateOf<String?>(null) }
     var jsonTransferMessage by remember { mutableStateOf<String?>(null) }
+
+    fun openExternalUrl(url: String) {
+        try {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (_: Exception) {
+            // Ignore if no browser is installed
+        }
+    }
 
     val exportDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
@@ -183,12 +196,12 @@ fun BackupRestoreTab(
                         modifier = Modifier.size(38.dp)
                     )
                     Text(
-                        text = "Saved Locally on Device",
+                        text = t("cloud.savedLocally"),
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Your payslips, salary settings, raises, and calendar are cached locally so the app opens instantly offline. Sign in with Google to sync automatically with PayTrack Web.",
+                        text = t("cloud.savedLocallyDesc"),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center
@@ -199,7 +212,8 @@ fun BackupRestoreTab(
                             authError = null
                             onAuthSuccess()
                         },
-                        onAuthError = { msg -> authError = msg }
+                        onAuthError = { msg -> authError = msg },
+                        lang = lang
                     )
 
                     if (!authError.isNullOrBlank()) {
@@ -260,10 +274,10 @@ fun BackupRestoreTab(
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.Logout,
-                            contentDescription = "Sign Out"
+                            contentDescription = t("cloud.signOut")
                         )
                         Text(
-                            text = "Sign Out",
+                            text = t("cloud.signOut"),
                             modifier = Modifier.padding(start = 8.dp)
                         )
                     }
@@ -300,7 +314,7 @@ fun BackupRestoreTab(
                     }
 
                     Text(
-                        text = "Live Cloud & Web Sync",
+                        text = t("cloud.liveSync"),
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold
                     )
@@ -331,7 +345,7 @@ fun BackupRestoreTab(
                     }
 
                     Text(
-                        text = "Config, payslips, calendar logs, and salary raises sync two-way in real time between Android and PayTrack Web using the same Google login.",
+                        text = t("cloud.liveSyncDesc"),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -341,22 +355,22 @@ fun BackupRestoreTab(
                     val cloudPayslipSummary = when (cloudPayslipsState) {
                         is UiState.Loading -> "..."
                         is UiState.Success -> "${cloudPayslipsState.data.size} mo"
-                        is UiState.Error -> "Offline"
+                        is UiState.Error -> t("sync.offline")
                     }
                     val cloudAttendanceSummary = when (cloudAttendanceState) {
                         is UiState.Loading -> "..."
                         is UiState.Success -> "${cloudAttendanceState.data.size} d"
-                        is UiState.Error -> "Offline"
+                        is UiState.Error -> t("sync.offline")
                     }
                     val cloudRevisionSummary = when (cloudRevisionsState) {
                         is UiState.Loading -> "..."
                         is UiState.Success -> "${cloudRevisionsState.data.size} rev"
-                        is UiState.Error -> "Offline"
+                        is UiState.Error -> t("sync.offline")
                     }
                     val cloudConfigSummary = when (cloudConfigState) {
-                        is UiState.Loading -> "Checking..."
-                        is UiState.Success -> if (cloudConfigState.data != null) "Synced" else "Not backed up"
-                        is UiState.Error -> "Offline"
+                        is UiState.Loading -> "..."
+                        is UiState.Success -> if (cloudConfigState.data != null) t("sync.synced") else "—"
+                        is UiState.Error -> t("sync.offline")
                     }
 
                     StatusMetricRow("Cloud Config", cloudConfigSummary, accent = true)
@@ -389,10 +403,10 @@ fun BackupRestoreTab(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.CloudUpload,
-                                contentDescription = "Sync Now"
+                                contentDescription = t("cloud.syncNow")
                             )
                             Text(
-                                text = "Sync Now",
+                                text = t("cloud.syncNow"),
                                 modifier = Modifier.padding(start = 6.dp)
                             )
                         }
@@ -407,10 +421,10 @@ fun BackupRestoreTab(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.CloudDownload,
-                                contentDescription = "Restore"
+                                contentDescription = t("cloud.restore")
                             )
                             Text(
-                                text = "Restore",
+                                text = t("cloud.restore"),
                                 modifier = Modifier.padding(start = 6.dp)
                             )
                         }
@@ -443,12 +457,12 @@ fun BackupRestoreTab(
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Offline Device Storage",
+                            text = t("cloud.offlineStorage"),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Portable JSON backup compatible with PayTrack Web",
+                            text = t("cloud.offlineStorageDesc"),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -459,9 +473,9 @@ fun BackupRestoreTab(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    StorageCountPill("Payslips", localPayslipCount, Modifier.weight(1f))
-                    StorageCountPill("Calendar Days", localAttendanceCount, Modifier.weight(1f))
-                    StorageCountPill("Salary Raises", localRevisionCount, Modifier.weight(1f))
+                    StorageCountPill(t("sheet.payslips"), localPayslipCount, Modifier.weight(1f))
+                    StorageCountPill(t("nav.calendar"), localAttendanceCount, Modifier.weight(1f))
+                    StorageCountPill("Raises", localRevisionCount, Modifier.weight(1f))
                 }
 
                 if (!jsonTransferMessage.isNullOrBlank()) {
@@ -490,11 +504,11 @@ fun BackupRestoreTab(
                     ) {
                         Icon(
                             imageVector = Icons.Default.Download,
-                            contentDescription = stringResource(R.string.export_json),
+                            contentDescription = t("cloud.exportJson"),
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = stringResource(R.string.export_json),
+                            text = t("cloud.exportJson"),
                             modifier = Modifier.padding(start = 6.dp)
                         )
                     }
@@ -511,11 +525,11 @@ fun BackupRestoreTab(
                     ) {
                         Icon(
                             imageVector = Icons.Default.UploadFile,
-                            contentDescription = stringResource(R.string.import_json),
+                            contentDescription = t("cloud.importJson"),
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = stringResource(R.string.import_json),
+                            text = t("cloud.importJson"),
                             modifier = Modifier.padding(start = 6.dp)
                         )
                     }
@@ -523,7 +537,7 @@ fun BackupRestoreTab(
             }
         }
 
-        // 3. App Updates (moved from Config tab to Cloud tab)
+        // 3. App Updates (in Cloud tab)
         Card(
             shape = RoundedCornerShape(20.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -548,12 +562,12 @@ fun BackupRestoreTab(
                     ) {
                         Icon(
                             imageVector = Icons.Default.SystemUpdate,
-                            contentDescription = stringResource(R.string.app_updates_title),
+                            contentDescription = t("cloud.appUpdates"),
                             tint = MaterialTheme.colorScheme.primary
                         )
                         Column {
                             Text(
-                                text = "${stringResource(R.string.app_updates_title)} (v${BuildConfig.VERSION_NAME})",
+                                text = "${t("cloud.appUpdates")} (v${BuildConfig.VERSION_NAME})",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
@@ -598,11 +612,11 @@ fun BackupRestoreTab(
                         } else {
                             Icon(
                                 imageVector = Icons.Default.SystemUpdate,
-                                contentDescription = "Check Updates",
+                                contentDescription = t("cloud.checkUpdates"),
                                 modifier = Modifier.size(16.dp)
                             )
                         }
-                        Text("Check Updates", modifier = Modifier.padding(start = 6.dp))
+                        Text(t("cloud.checkUpdates"), modifier = Modifier.padding(start = 6.dp))
                     }
                     if (updateState is AppUpdateState.UpdateAvailable ||
                         updateState is AppUpdateState.Downloading ||
@@ -615,7 +629,7 @@ fun BackupRestoreTab(
                                 .height(48.dp)
                                 .testTag("cloud_open_update_dialog_button")
                         ) {
-                            Text("Install")
+                            Text(t("cloud.install"))
                         }
                     }
                 }
@@ -641,17 +655,17 @@ fun BackupRestoreTab(
                 ) {
                     Icon(
                         imageVector = Icons.Default.Language,
-                        contentDescription = stringResource(R.string.web_companion_title),
+                        contentDescription = t("cloud.webTitle"),
                         tint = MaterialTheme.colorScheme.primary
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = stringResource(R.string.web_companion_title),
+                            text = t("cloud.webTitle"),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = stringResource(R.string.web_companion_subtitle),
+                            text = t("cloud.webSubtitle"),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -659,14 +673,7 @@ fun BackupRestoreTab(
                 }
 
                 FilledTonalButton(
-                    onClick = {
-                        try {
-                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(PAYTRACK_WEB_URL))
-                            context.startActivity(intent)
-                        } catch (_: Exception) {
-                            // Ignore if no browser is installed
-                        }
-                    },
+                    onClick = { openExternalUrl(PAYTRACK_WEB_URL) },
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -675,14 +682,47 @@ fun BackupRestoreTab(
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                        contentDescription = stringResource(R.string.open_paytrack_web)
+                        contentDescription = t("cloud.openWeb")
                     )
                     Text(
-                        text = stringResource(R.string.open_paytrack_web),
+                        text = t("cloud.openWeb"),
                         modifier = Modifier.padding(start = 8.dp)
                     )
                 }
             }
+        }
+
+        // 5. Legal links footer (Privacy Policy & Terms of Service — matches PayTrack-Web CloudTab)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = t("legal.privacy"),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .clickable { openExternalUrl(PayTrackI18n.PRIVACY_POLICY_URL) }
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                    .testTag("cloud_privacy_policy_link")
+            )
+            Text(
+                text = "·",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = t("legal.terms"),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .clickable { openExternalUrl(PayTrackI18n.TERMS_OF_SERVICE_URL) }
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                    .testTag("cloud_terms_link")
+            )
         }
 
         Spacer(modifier = Modifier.height(8.dp))

@@ -106,36 +106,84 @@ object GitHubUpdateManager {
         val slug = normalizeRepoSlug(repoSlug)
         if (!isValidRepoSlug(slug)) {
             return@withContext Result.failure(
-                IllegalArgumentException("Set a valid GitHub repository (owner/repo) in Config.")
+                IllegalArgumentException("Set a valid GitHub repository (owner/repo).")
             )
         }
 
-        try {
-            val apiUrl = URL("https://api.github.com/repos/$slug/releases/latest")
-            val conn = (apiUrl.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 10_000
-                readTimeout = 10_000
-                setRequestProperty("Accept", "application/vnd.github+json")
-                setRequestProperty("User-Agent", "PayTrack-Android/${BuildConfig.VERSION_NAME}")
+        // Attempt 1: GitHub REST API (following 301/302 repo rename redirects)
+        val apiResult = fetchReleaseViaApi(slug, currentVersionName)
+        if (apiResult.isSuccess) {
+            return@withContext apiResult
+        }
+
+        // Attempt 2: Zero-rate-limit GitHub web fallback (fixes HTTP 403/429 API rate limit errors)
+        Log.w(TAG, "GitHub API check failed (${apiResult.exceptionOrNull()?.message}); trying web fallback")
+        val webResult = fetchReleaseViaWebFallback(slug, currentVersionName)
+        if (webResult.isSuccess) {
+            return@withContext webResult
+        }
+
+        // Return the clearer error message
+        webResult.exceptionOrNull()?.let { webErr ->
+            Log.e(TAG, "Both API and web fallback failed for $slug", webErr)
+        }
+        apiResult
+    }
+
+    private fun fetchReleaseViaApi(
+        slug: String,
+        currentVersionName: String
+    ): Result<GitHubReleaseInfo?> {
+        return try {
+            var currentUrl = "https://api.github.com/repos/$slug/releases/latest"
+            var conn: HttpURLConnection? = null
+            var redirects = 0
+            while (redirects < 5) {
+                val c = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    instanceFollowRedirects = false
+                    connectTimeout = 10_000
+                    readTimeout = 10_000
+                    setRequestProperty("Accept", "application/vnd.github+json")
+                    setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+                    setRequestProperty("User-Agent", "PayTrack-Android/${BuildConfig.VERSION_NAME}")
+                }
+                val code = c.responseCode
+                if (code == HttpURLConnection.HTTP_MOVED_PERM ||
+                    code == HttpURLConnection.HTTP_MOVED_TEMP ||
+                    code == HttpURLConnection.HTTP_SEE_OTHER ||
+                    code == 307 || code == 308
+                ) {
+                    val loc = c.getHeaderField("Location")
+                    c.disconnect()
+                    if (loc.isNullOrBlank()) break
+                    currentUrl = loc
+                    redirects++
+                } else {
+                    conn = c
+                    break
+                }
             }
+            val finalConn = conn ?: return Result.failure(
+                IllegalStateException("Could not resolve GitHub API release URL.")
+            )
             try {
-                val code = conn.responseCode
+                val code = finalConn.responseCode
                 if (code == HttpURLConnection.HTTP_NOT_FOUND) {
-                    return@withContext Result.failure(
+                    return Result.failure(
                         IllegalStateException("No published GitHub Release found for '$slug' yet.")
                     )
                 }
                 if (code != HttpURLConnection.HTTP_OK) {
-                    return@withContext Result.failure(
+                    return Result.failure(
                         IllegalStateException("GitHub API returned HTTP $code.")
                     )
                 }
-                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                val body = finalConn.inputStream.bufferedReader().use { it.readText() }
                 val json = JSONObject(body)
                 val tagName = json.optString("tag_name", "").trim()
                 if (tagName.isEmpty() || !isNewerVersion(tagName, currentVersionName)) {
-                    return@withContext Result.success(null) // Up to date
+                    return Result.success(null) // Up to date
                 }
 
                 val releaseTitle = json.optString("name", "").trim().ifEmpty { "Version $tagName" }
@@ -149,7 +197,6 @@ object GitHubUpdateManager {
                 var apkSize = 0L
 
                 if (assets != null) {
-                    // Prefer an asset explicitly named PayTrack*.apk, otherwise pick the first .apk asset
                     for (i in 0 until assets.length()) {
                         val asset = assets.optJSONObject(i) ?: continue
                         val name = asset.optString("name", "")
@@ -166,7 +213,7 @@ object GitHubUpdateManager {
                 }
 
                 if (apkUrl.isEmpty()) {
-                    return@withContext Result.failure(
+                    return Result.failure(
                         IllegalStateException("Release $tagName was found, but no .apk asset is attached.")
                     )
                 }
@@ -183,12 +230,114 @@ object GitHubUpdateManager {
                     )
                 )
             } finally {
-                conn.disconnect()
+                finalConn.disconnect()
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to check GitHub release for $slug", e)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Zero-rate-limit fallback: resolves `https://github.com/<slug>/releases/latest` redirect
+     * to `/releases/tag/<tagName>` and inspects `releases/expanded_assets/<tagName>` for the APK link.
+     */
+    private fun fetchReleaseViaWebFallback(
+        slug: String,
+        currentVersionName: String
+    ): Result<GitHubReleaseInfo?> {
+        return try {
+            var currentUrl = "https://github.com/$slug/releases/latest"
+            var resolvedUrl = currentUrl
+            var redirects = 0
+            while (redirects < 6) {
+                val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "HEAD"
+                    instanceFollowRedirects = false
+                    connectTimeout = 10_000
+                    readTimeout = 10_000
+                    setRequestProperty("User-Agent", "PayTrack-Android/${BuildConfig.VERSION_NAME}")
+                }
+                val code = conn.responseCode
+                val loc = conn.getHeaderField("Location")
+                conn.disconnect()
+                if ((code == HttpURLConnection.HTTP_MOVED_PERM ||
+                        code == HttpURLConnection.HTTP_MOVED_TEMP ||
+                        code == HttpURLConnection.HTTP_SEE_OTHER ||
+                        code == 307 || code == 308) && !loc.isNullOrBlank()
+                ) {
+                    currentUrl = if (loc.startsWith("http")) loc else "https://github.com$loc"
+                    resolvedUrl = currentUrl
+                    redirects++
+                } else {
+                    break
+                }
+            }
+
+            val tagMatch = Regex("""https://github\.com/([^/]+/[^/]+)/releases/tag/([^/?#]+)""")
+                .find(resolvedUrl)
+                ?: return Result.failure(
+                    IllegalStateException("No published GitHub Release found for '$slug' yet.")
+                )
+
+            val resolvedSlug = tagMatch.groupValues[1]
+            val tagName = Uri.decode(tagMatch.groupValues[2]).trim()
+            if (tagName.isEmpty() || !isNewerVersion(tagName, currentVersionName)) {
+                return Result.success(null) // Up to date
+            }
+
+            // Look up APK asset from expanded_assets HTML (no API rate limit)
+            var apkUrl = ""
+            var apkName = "PayTrack.apk"
+            try {
+                val assetsConn = (URL("https://github.com/$resolvedSlug/releases/expanded_assets/$tagName")
+                    .openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 10_000
+                    readTimeout = 10_000
+                    setRequestProperty("User-Agent", "PayTrack-Android/${BuildConfig.VERSION_NAME}")
+                }
+                try {
+                    if (assetsConn.responseCode == HttpURLConnection.HTTP_OK) {
+                        val html = assetsConn.inputStream.bufferedReader().use { it.readText() }
+                        val apkMatches = Regex("""href="(/[^"]+/releases/download/[^"]+\.apk)"""")
+                            .findAll(html)
+                            .map { it.groupValues[1] }
+                            .toList()
+                        val preferred = apkMatches.firstOrNull { it.contains("paytrack", ignoreCase = true) }
+                            ?: apkMatches.firstOrNull()
+                        if (preferred != null) {
+                            apkUrl = "https://github.com$preferred"
+                            apkName = preferred.substringAfterLast('/')
+                        }
+                    }
+                } finally {
+                    assetsConn.disconnect()
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Expanded assets lookup warning: ${e.message}")
+            }
+
+            if (apkUrl.isEmpty()) {
+                apkUrl = "https://github.com/$resolvedSlug/releases/download/$tagName/PayTrack.apk"
+                apkName = "PayTrack.apk"
+            }
+
+            Result.success(
+                GitHubReleaseInfo(
+                    tagName = tagName,
+                    releaseTitle = "PayTrack $tagName",
+                    releaseNotes = "A new PayTrack update ($tagName) is available on GitHub Releases.",
+                    apkDownloadUrl = apkUrl,
+                    apkFileName = apkName,
+                    apkSizeBytes = 0L,
+                    htmlUrl = resolvedUrl
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
             Result.failure(e)
         }
     }

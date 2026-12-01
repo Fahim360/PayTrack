@@ -18,6 +18,7 @@ import com.example.paytrack.data.CyclePayrollBreakdown
 import com.example.paytrack.data.GitHubReleaseInfo
 import com.example.paytrack.data.GitHubUpdateManager
 import com.example.paytrack.data.GovtHoliday
+import com.example.paytrack.data.MonthlyAdjustmentEntity
 import com.example.paytrack.data.NetworkMonitor
 import com.example.paytrack.data.PayCycleDateHelper
 import com.example.paytrack.data.PayCycleInfo
@@ -106,6 +107,13 @@ class PayslipViewModel(
         )
 
     val salaryRevisions: StateFlow<List<SalaryRevisionEntity>> = repository.allSalaryRevisions
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
+
+    val monthlyAdjustments: StateFlow<List<MonthlyAdjustmentEntity>> = repository.allMonthlyAdjustments
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
@@ -529,11 +537,13 @@ class PayslipViewModel(
         val currentPayslips = repository.getAllPayslipsOnce()
         val currentDays = repository.getAllAttendanceDaysOnce()
         val currentRevisions = repository.getAllSalaryRevisionsOnce()
+        val currentAdjustments = repository.getAllMonthlyAdjustmentsOnce()
         return PayTrackJsonBackup.exportToJson(
             config = currentConfig,
             payslips = currentPayslips,
             attendanceDays = currentDays,
-            revisions = currentRevisions
+            revisions = currentRevisions,
+            monthlyAdjustments = currentAdjustments
         )
     }
 
@@ -545,7 +555,8 @@ class PayslipViewModel(
                 if (bundle.config == null &&
                     bundle.payslips.isEmpty() &&
                     bundle.attendanceDays.isEmpty() &&
-                    bundle.revisions.isEmpty()
+                    bundle.revisions.isEmpty() &&
+                    bundle.monthlyAdjustments.isEmpty()
                 ) {
                     val msg = "No PayTrack data found in selected JSON file."
                     _backupStatusMessage.value = msg
@@ -821,10 +832,56 @@ class PayslipViewModel(
         }
     }
 
-    fun saveAttendanceDay(day: AttendanceDayEntity) {
+    fun saveAttendanceDay(day: AttendanceDayEntity, silent: Boolean = false) {
         viewModelScope.launch {
             repository.upsertAttendanceDay(day, markDirty = true)
-            _snackbarMessage.value = "Saved ${day.dateKey}"
+            if (!silent) {
+                _snackbarMessage.value = "Saved ${day.dateKey}"
+            }
+        }
+    }
+
+    fun batchSaveAttendanceDays(days: List<AttendanceDayEntity>) {
+        if (days.isEmpty()) return
+        viewModelScope.launch {
+            repository.batchUpsertAttendanceDays(days, markDirty = true)
+            _snackbarMessage.value = "Updated ${days.size} day${if (days.size == 1) "" else "s"}"
+        }
+    }
+
+    fun saveMonthlyAdjustment(
+        monthOrder: Int,
+        bonusAmount: Double,
+        bonusLabel: String,
+        advanceAmount: Double,
+        advanceLabel: String
+    ) {
+        viewModelScope.launch {
+            val cleanBonus = PayrollCalculator.round2(bonusAmount.coerceAtLeast(0.0))
+            val cleanAdv = PayrollCalculator.round2(advanceAmount.coerceAtLeast(0.0))
+            if (cleanBonus <= 0.0 && cleanAdv <= 0.0) {
+                repository.deleteMonthlyAdjustment(monthOrder)
+                _snackbarMessage.value = "Cleared monthly bonus & advance"
+            } else {
+                repository.upsertMonthlyAdjustment(
+                    MonthlyAdjustmentEntity(
+                        monthOrder = monthOrder,
+                        bonusAmount = cleanBonus,
+                        bonusLabel = bonusLabel.trim().take(80),
+                        advanceAmount = cleanAdv,
+                        advanceLabel = advanceLabel.trim().take(80),
+                        updatedAtMillis = System.currentTimeMillis()
+                    )
+                )
+                _snackbarMessage.value = "Saved monthly bonus & advance"
+            }
+        }
+    }
+
+    fun clearMonthlyAdjustment(monthOrder: Int) {
+        viewModelScope.launch {
+            repository.deleteMonthlyAdjustment(monthOrder)
+            _snackbarMessage.value = "Cleared monthly bonus & advance"
         }
     }
 
@@ -868,6 +925,8 @@ class PayslipViewModel(
                 foodDailyRate = activeConfig.foodRate,
                 otherAllowance = breakdown.otherFixedAllowance,
                 attendanceBonus = breakdown.attendanceBonusEarned,
+                oneTimeBonus = breakdown.oneTimeBonus,
+                oneTimeBonusLabel = breakdown.oneTimeBonusLabel,
                 printedOvertimeAmount = breakdown.otAmount,
                 printedTransportAllowance = breakdown.transportAmount,
                 printedFoodAllowance = breakdown.foodAmount,
@@ -875,6 +934,8 @@ class PayslipViewModel(
                 printedAbsentDeduction = breakdown.absentDeduction,
                 taxDeduction = breakdown.taxDeduction,
                 fixedDeduction = breakdown.fixedDeduction,
+                advanceDeduction = breakdown.advanceDeduction,
+                advanceLabel = breakdown.advanceLabel,
                 printedNetPayable = breakdown.netPayable,
                 absentRule = activeConfig.absentRule,
                 verified = true,

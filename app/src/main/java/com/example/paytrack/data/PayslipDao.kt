@@ -127,4 +127,22 @@ interface PayslipDao {
 
     @Query("DELETE FROM pending_deleted_revisions")
     suspend fun clearPendingDeletedRevisions()
+
+    @Query("SELECT * FROM monthly_adjustments ORDER BY monthOrder DESC")
+    fun observeAllMonthlyAdjustments(): Flow<List<MonthlyAdjustmentEntity>>
+
+    @Query("SELECT * FROM monthly_adjustments ORDER BY monthOrder DESC")
+    suspend fun getAllMonthlyAdjustmentsOnce(): List<MonthlyAdjustmentEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMonthlyAdjustment(item: MonthlyAdjustmentEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllMonthlyAdjustments(items: List<MonthlyAdjustmentEntity>)
+
+    @Query("DELETE FROM monthly_adjustments WHERE monthOrder = :monthOrder")
+    suspend fun deleteMonthlyAdjustment(monthOrder: Int)
+
+    @Query("DELETE FROM monthly_adjustments")
+    suspend fun clearAllMonthlyAdjustments()
 }

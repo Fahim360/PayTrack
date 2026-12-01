@@ -11,6 +11,7 @@ class PayslipRepository(private val dao: PayslipDao) {
     val allAttendanceDays: Flow<List<AttendanceDayEntity>> = dao.observeAllAttendanceDays()
     val allTransactions: Flow<List<TransactionEntity>> = dao.observeAllTransactions()
     val allSalaryRevisions: Flow<List<SalaryRevisionEntity>> = dao.observeAllSalaryRevisions()
+    val allMonthlyAdjustments: Flow<List<MonthlyAdjustmentEntity>> = dao.observeAllMonthlyAdjustments()
     val syncMetadata: Flow<SyncMetadataEntity> = dao.observeSyncMetadata()
         .map { it ?: SyncMetadataEntity() }
 
@@ -32,6 +33,7 @@ class PayslipRepository(private val dao: PayslipDao) {
         dao.clearAllAttendanceDays()
         dao.clearAllTransactions()
         dao.clearAllSalaryRevisions()
+        dao.clearAllMonthlyAdjustments()
         dao.clearPendingDeletedPayslips()
         dao.clearPendingDeletedRevisions()
         dao.upsertPayrollConfig(
@@ -61,6 +63,10 @@ class PayslipRepository(private val dao: PayslipDao) {
         if (bundle.attendanceDays.isNotEmpty()) {
             dao.clearAllAttendanceDays()
             dao.upsertAllAttendanceDays(bundle.attendanceDays)
+        }
+        if (bundle.monthlyAdjustments.isNotEmpty()) {
+            dao.clearAllMonthlyAdjustments()
+            dao.insertAllMonthlyAdjustments(bundle.monthlyAdjustments)
         }
         markPendingSync()
     }
@@ -164,8 +170,19 @@ class PayslipRepository(private val dao: PayslipDao) {
         dao.clearAllAttendanceDays()
         dao.clearAllTransactions()
         dao.clearAllSalaryRevisions()
+        dao.clearAllMonthlyAdjustments()
         dao.clearPendingDeletedPayslips()
         dao.clearPendingDeletedRevisions()
+    }
+
+    suspend fun getAllMonthlyAdjustmentsOnce(): List<MonthlyAdjustmentEntity> = dao.getAllMonthlyAdjustmentsOnce()
+
+    suspend fun upsertMonthlyAdjustment(item: MonthlyAdjustmentEntity) {
+        dao.upsertMonthlyAdjustment(item)
+    }
+
+    suspend fun deleteMonthlyAdjustment(monthOrder: Int) {
+        dao.deleteMonthlyAdjustment(monthOrder)
     }
 
     suspend fun restoreConfigFromCloud(cloud: CloudPayrollConfig) {
@@ -474,6 +491,12 @@ class PayslipRepository(private val dao: PayslipDao) {
 
     suspend fun upsertAttendanceDay(day: AttendanceDayEntity, markDirty: Boolean = true) {
         dao.upsertAttendanceDay(day)
+        if (markDirty) markPendingSync()
+    }
+
+    suspend fun batchUpsertAttendanceDays(days: List<AttendanceDayEntity>, markDirty: Boolean = true) {
+        if (days.isEmpty()) return
+        dao.upsertAllAttendanceDays(days)
         if (markDirty) markPendingSync()
     }
 }
